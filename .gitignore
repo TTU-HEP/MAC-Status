@@ -3,3 +3,4 @@ __pycache__/
 venv/
 webapp/data/
 *.bak-*
+dbase_info/shipping_contacts.txt

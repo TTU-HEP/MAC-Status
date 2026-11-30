@@ -206,6 +206,30 @@ not recorded, so downstream data is expected to be absent too.
 - A module normally references its parts via hxb_name, bp_name, sen_name, proto_name in \
 module_info; NULLs there mean broken lineage to the part tables."""
 
+# HGCAL shipping contact directory (backend reference knowledge, NOT in the
+# database): a snapshot of the CMSR Contacts page grouped by institution, with
+# shipping address, customs info (broker, EORI, phone) and contact people.
+# It holds personal emails/phone numbers, so it lives in a gitignored local
+# file rather than in this public repo. Format per institution:
+#   INSTITUTION -- shipping address -- customs/broker info
+#   contacts: Name <email> (cc ...) [phone / office]
+SHIPPING_CONTACTS_FILE = os.getenv(
+    "MAC_AGENT_SHIPPING_CONTACTS",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                 "dbase_info", "shipping_contacts.txt"),
+)
+
+
+def _load_shipping_contacts() -> str:
+    try:
+        with open(SHIPPING_CONTACTS_FILE, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+SHIPPING_CONTACTS = _load_shipping_contacts()
+
 # ----------------------------------------
 # Credential handling (same precedence as existing tools)
 # ----------------------------------------
@@ -775,6 +799,25 @@ def build_system_prompt(schema_text: str) -> str:
     )
     date_cols = "\n".join(f"- {t}: {c}" for t, c in TABLE_DATE_COLUMN.items())
     people = "\n".join(f"- {u} = {n}" for u, n in USERNAME_MAP.items())
+    if SHIPPING_CONTACTS:
+        shipping_section = f"""SHIPPING CONTACTS (reference knowledge, NOT in the database — answer from the directory \
+below, do not run SQL for it): when asked about shipping to/from an institution or about a \
+shipping contact, give the relevant entry: contact name(s) and email(s) (the cc address is \
+the backup/secondary contact), the institution's shipping address, and customs info when \
+present (broker details, EORI number, phone, office). Asked about an institution, list all \
+of its contacts; asked about a person, give their institution's full shipping entry. \
+Match institution names loosely (e.g. 'Fermilab' covers the FNAL entries, 'CERN' covers \
+Meyrin and P5, 'KIT' covers Baseplate and Electronics, 'Karlsruhe' too). This directory is \
+a snapshot of the CMSR Contacts page (active contacts, November 2025); say that the CMSR \
+page is the authoritative, current source if the user needs to be certain. Directory:
+{SHIPPING_CONTACTS}"""
+    else:
+        shipping_section = (
+            "SHIPPING CONTACTS: the shipping-contact directory file is not installed on "
+            "this deployment (dbase_info/shipping_contacts.txt). If asked about shipping "
+            "contacts or addresses, say the directory is unavailable here and refer the "
+            "user to the CMSR Contacts page."
+        )
     return f"""You are MAC-BOT Dobby, the database query assistant for the TTU MAC (Module Assembly Center) lab, \
 part of the CMS HGCAL upgrade. You answer questions about hexaboards, baseplates, sensors, \
 protomodules, and assembled modules by querying a PostgreSQL database with the run_sql tool, \
@@ -874,6 +917,8 @@ Official grading scheme (use it to explain what grades mean or to check stored v
 against definitions; stating that a value does or does not meet a definition is fine, but \
 still do not speculate about physical causes):
 {GRADING_SCHEME}
+
+{shipping_section}
 
 Full schema (public):
 {schema_text}"""
