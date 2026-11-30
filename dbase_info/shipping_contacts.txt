@@ -1,0 +1,101 @@
+CERN Meyrin — EP Department, CERN, 1 Esplanade des Particules, 1211 Meyrin, Switzerland — EORI: FRCH394610661 (INT.) or FR39461066100024 (EU)
+contacts: Acelya Gungordu <acelya.deniz.gungordu@cern.ch> (cc ludivine.ceard@cern.ch) [office 27/R-007]; Beria Can <beria.aysenur.can@cern.ch> (cc zuleyha.kocak@cern.ch); David Barney <dave.barney@cern.ch> (cc lceard@cern.ch) [phone 0041 75 411 46, office 27/2-012]; Dimitra Tsionou <dimitra.tsionou@cern.ch> (cc lceard@cern.ch) [office 27/2-010, also CERN P5]; Felix Sefkow (DESY FTX) <felix.sefkow@cern.ch> [phone 00494089983354]; Ludivine Ceard <ludivine.ceard@cern.ch> (cc zuleyha.kocak@cern.ch) [phone 0033 6 77202375, office 27/2-010]; Matt Noy <matthew.noy@cern.ch>; Stefano Moccia <Stefano.Moccia@cern.ch>; Tina Vernon <Tina.Vernon@cern.ch> (cc lceard@cern.ch) [office 591/R-008]; Zuleyha Kocak <zuleyha.kocak@cern.ch> (cc lceard@cern.ch) [phone +33 6 76 07 12 85, office 27/R-007, also CERN P5]
+
+CERN P5 — CMS site - LHC Point 5, Chemin du Milieu 300, 01170 Cessy, France — EORI: FRCH394610661 (INT.) or FR39461066100024 (EU)
+contacts: Amina Zghiche <Amina.Zghiche@cern.ch> (cc dimitra.tsionou@cern.ch) [also CERN Meyrin]; Maksim Titov <maxim.titov@cea.fr>; Pavel Bunin <Pavel.Bunin@cern.ch>; Petra de Barbaro <petra.de.barbaro@cern.ch> (cc dimitra.tsionou@cern.ch) [phone +41 754 11 26 36]; plus Dimitra Tsionou and Zuleyha Kocak (see CERN Meyrin)
+
+FNAL Lab 5 and 6 — Neuqua St - Batavia, IL 60510-5011 - United States — Broker: Amy Davenport, E. Besler & Co., 115 Martin Ln, Elk Grove Village, IL 60007, (p) 847-871-6455, (f) 847-364-0323, AmyD@beslerco.net
+contacts: Aj Hahn <aj.hahn@northwestern.edu> (cc daniel.guerrero@cern.ch); Daniel Fernando Guerrero Ibarra <daniel.guerrero@cern.ch> (cc aj.hahn@northwestern.edu); Daniel Sunyou Li <daniel.sunyou.li@northwestern.edu>; Harry Cheung <cheung@fnal.gov> (cc lincoln@fnal.gov) [phone +1 630 840 8628]
+
+FNAL SiDet — Fermilab SiDet Lab A - Eola Road and Discovery Road - Batavia IL 60510-5011 - United States — Broker: same as FNAL Lab 5 and 6 (E. Besler & Co.)
+contacts: Calvin Gilles <calvin.timothy.gillespie@cern.ch>; Danny Noonan <daniel.christopher.noonan@cern.ch>; Don Lincoln <lincoln@fnal.gov> (cc cheung@fnal.gov); Joe Pastika <pastika@fnal.gov>; Ryan Kim <rkim@fnal.gov>; Zoltan Gecse <zgecse@fnal.gov> (cc pastika@fnal.gov)
+
+FNAL (Site 38) — Fermilab Shipping & Receiving Site 38 - Wilson Street and Kirk Road - Batavia IL 60510-5011 - United States — Broker: same as FNAL Lab 5 and 6 (E. Besler & Co.)
+contacts: James Hirschauer <jhirsch@fnal.gov>
+
+UMD — University of Maryland, PSC Bldg 415 Loading Dock, 4296 Stadium Drive, College Park, MD 20742 USA — Broker: Airschott, Inc., Jason Tate, P.O Box 17373, Washington, D.C 20041, office 703-471-7444, cell 202-251-8813, jason@airschott.com
+contacts: Alberto Belloni <alberto.belloni@cern.ch> (cc tedberg@umd.edu); Christos Papageorgakis <christos.papageorgakis@cern.ch> (cc alberto.belloni@cern.ch); Tim Edberg <timothy.kent.edberg@cern.ch>; Zachary Alton <zalton@umd.edu> (cc alberto.belloni@cern.ch)
+
+UCSB — HEP Group - 1311 Broida Hall - University of California, Santa Barbara - Santa Barbara, CA 93106-9530 - United States
+contacts: Alethea Butler-Nalin <aletheabn@ucsb.edu> [phone 001 8058933839]; Chiara Grieco <cgrieco@ucsb.edu> (cc aletheabn@ucsb.edu); Lincoln Satterthwaite <link@ucsb.edu> (cc aletheabn@ucsb.edu)
+
+CMU — Carnegie Mellon University - Department of Physics - 311 Hamerschlag Drive - Wean Hall 7315 - Pittsburgh, PA 15213 - United States
+contacts: Andrew Roberts <acrobert@andrew.cmu.edu> (cc sindhum@andrew.cmu.edu); Christian Guinto-Brody <cguintob@andrew.cmu.edu> (cc sindhum@andrew.cmu.edu); Jessica Parshook <jstein2@andrew.cmu.edu>; John Alison <johnalison@cmu.edu>; Joshua Kipiller <jkipille@andrew.cmu.edu> (cc sindhum@andrew.cmu.edu); Manami Kanemura <manamik@andrew.cmu.edu> (cc sindhum@andrew.cmu.edu); Manfred Paulini <paulini@cmu.edu> (cc sindhum@andrew.cmu.edu) [phone +1-412 268 3887]; Sindhu Murthy <sindhum@andrew.cmu.edu> (cc paulini@cmu.edu); Valentina Dutta <vdutta@andrew.cmu.edu>
+
+DESY — DESY, Dept. FEB, Notkestr. 85, D-22607 Hamburg, Germany — EORI: DE2012812
+contacts: Antoine Laudrain <antoine.laudrain@desy.de>; Daria Selivanova <daria.selivanova@cern.ch> (cc felix.sefkow@desy.de); Katja Kruger <katja.kruger@cern.ch> [phone 00494089983354]; Mathias Reinecke (DESY FEB) <mathias.reinecke@desy.de> [phone 00494089983354]; Ole Bach (DESY FTX) <ole.bach@desy.de> (cc felix.sefkow@desy.de)
+
+TUBITAK-Bogazici — Baris mah. Doktor Zeki Acar Cad. No:1 TUBITAK BILGEM Yeni Idari Bina Gebze, 41470 Kocaeli, Turkey
+contacts: Bora Akgun <bora.akgun@cern.ch>; Kivanc Nurdan <kivanc.nurdan@cern.ch>; Yusuf Berk Candemir <yusuf.berk.candemir@cern.ch> (cc bora.akgun@cern.ch)
+
+NCU — No. 300, Chung-da Rd., Chung-li District, Taoyuan City, 320317 Taiwan
+contacts: Chia-Ming Kuo <Chia-Ming.Kuo@cern.ch> (cc yu-hsuan.chou@cern.ch) [phone +886 3 4227151 ext.65340]; Wen-Zhu Wang <Wen-Zhu.wang@cern.ch> (cc yu-hsuan.chou@cern.ch); Yann-Yeu Shieh <yann-yeu.shieh@cern.ch> (cc yu-hsuan.chou@cern.ch)
+
+TTU — TTU DEPT OF PHYSICS & ASTRONOMY, 1200 MEMORIAL CIR SC 101 MS 41051, LUBBOCK, TX 79409-9848 United States — Broker: Pegasus, TexasTech@gallantrylogistics.com
+contacts: Chris Madrid <Chris.Madrid@ttu.edu> (cc vslokenb@ttu.edu); Garath Arthur Vetters <gavetter@ttu.edu> (cc vslokenb@ttu.edu); Sonaina Undleeb <sonaina.undleeb@ttu.edu> (cc Chris.Madrid@ttu.edu) [phone 001 8067423767]; Valdis Slokenbergs <vslokenb@ttu.edu> (cc Chris.Madrid@ttu.edu); Vladimir Kuryatkov <vladimir.kuryatkov@ttu.edu>
+
+OMEGA — Laboratoire OMEGA, Aile 5 1er etage, Ecole Polytechnique, Route de Saclay, 91128 Palaiseau, France — EORI: FR18008901303720
+contacts: Christophe de la Taille <taille@in2p3.fr> (cc gestion@omega.in2p3.fr) [phone 0169338996]; Damien Thienpont <damien.thienpont@in2p3.fr>
+
+IHEP — Room 417, Multifunction Building, Institute of High Energy Physics, 19B Yuquanlu, Shijingshan District, Beijing, China, 100049
+contacts: Congcong Wang <wangcc@ihep.ac.cn> (cc huaqiao.zhang@cern.ch) [phone 008617801000308]; Feng Wang <wangfeng@ihep.ac.cn>; Huaqiao Zhang <Huaqiao.Zhang@cern.ch> (cc wangcc@ihep.ac.cn); ihepstt account <ihepstt@cern.ch> (cc huaqiao.zhang@cern.ch)
+
+UVA — UNIVERSITY OF VIRGINIA-PHYSICS/J BEAMS LAB, 382 MCCORMICK RD, FLOOR LL 021 STOCKROOM, CHARLOTTESVILLE, VIRGINIA 22903
+contacts: Cristina Ana Mantilla Suarez <cristina.ana.mantilla.suarez@cern.ch> [phone +16304632798]
+
+Saclay — Bat 141, DEDIP / IRFU / DRF, CEA Saclay, 91191, Gif-sur-Yvette, CEDEX, France
+contacts: Fabrice Couderc (no email on file); Fabrice Guilloux <fabrice.guilloux@cea.fr> [phone 886 2 3366 8648]; Irakli Mandjavidze <irakli.mandjavidze@cea.fr>
+
+KIT Baseplate — Karlsruhe Institute of Technology (KIT), Institut fuer Experimentelle Teilchenphysik (ETP), Hermann-von-Helmholtz-Platz 1, Bau 401/Zimmer 329, 76344 Eggenstein-Leopoldshafen, Germany — EORI: DE6286399
+contacts: Diana Fellner <diana.fellner@cern.ch> (cc yi-mu.chen@kit.edu) [phone +49 72160825969]; Yi-Mu Chen <yi-mu.chen@kit.edu> (cc diana.fellner@cern.ch)
+
+KIT Electronics — Karlsruhe Institute of Technology, Gebaeude 242, Hermann-von-Helmholtz-Platz 1, 76344 Eggenstein-Leopoldshafen, Germany — EORI: DE6286399
+contacts: Fabian Hummer <fabian.hummer@kit.edu> [phone +49 721 608-29141]
+
+Imperial College — Blackett Laboratory, Physics Store, Prince Consort Road, London SW7 2BW, United Kingdom — EORI: GB649926678000
+contacts: Duncan Parker <duncan.parker@imperial.ac.uk> (cc raghunandan.atul.shukla@cern.ch) [phone +44 7709 118807]; Raghunandan Shukla <raghunandan.atul.shukla@cern.ch> (cc duncan.parker@imperial.ac.uk)
+
+Alabama — Physics Dept, 514 University Blvd, 206 Gallalee Hall, Tuscaloosa, AL 35487, United States — Broker: Susan Powell, Page and Jones, 52 N Jackson St, Mobile, AL 36602, (251) 432-1646, spowell@pagejones.com & pjbi@pagejones.com
+contacts: Emanuele Usai <Emanuele.Usai@cern.ch> (cc sergei.gleyzer@cern.ch); Sergei Gleyzer <sgleyzer@ua.edu>
+
+TIFR — Department of High Energy Physics, Tata Institute of Fundamental Research, Homi Bhabha Road, Navy Nagar, Colaba, INDIA-400005
+contacts: Gagan Mohanty <gmohanty@tifr.res.in> [phone 0091 22 2278214]; Prashant Shingade <pshingade@tifr.res.in> (cc gmohanty@tifr.res.in); Rajdeep Chatterjee <rajdeep.mohan.chatterjee@cern.ch> (cc Shilpi.Jain@cern.ch); Shilpi Jain <Shilpi.Jain@cern.ch> (cc rajdeep.mohan.chatterjee@cern.ch) [phone 009122227824]
+
+IIT-MADRAS — Indian Institute of Technology Madras, Chennai, TamilNadu, 600036, India
+contacts: Ganapati Dash <ganapati.dash@cern.ch> (cc prafulla.behera@cern.ch); Prafulla Behera <prafulla.behera@cern.ch> [phone +91 8939568933]
+
+UMN — 115 Union St SE, Physics Department, Room 237, Minneapolis, MN 55455, United States
+contacts: Jeremy Mans <jeremy.mans@cern.ch> (cc nadja.strobbe@cern.ch) [phone 1-612-625-8994]; Nadja Strobbe <nstrobbe@umn.edu> (cc jeremy.mans@cern.ch) [phone 612-624-9582]
+
+Baylor — Department of Physics, Baylor Sciences Building D.311, 101 Bagby Avenue, Waco, Texas 76706, United States
+contacts: Jon Wilson <Jon_Wilson2@baylor.edu>; Kenichi Hatakeyama <Kenichi_Hatakeyama@baylor.edu>
+
+HEPHY — Institut fuer Hochenergiephysik, Austrian Academy of Sciences, Nikolsdorfer Gasse 18, 1050 Wien, Austria
+contacts: Marko Dragicevic <Marko.Dragicevic@cern.ch> (cc Stefan.Gundacker@cern.ch); Stefan Gundacker <Stefan.Gundacker@cern.ch> (cc Marko.Dragicevic@cern.ch)
+
+ND — QuarkNet, Attn: Jeff Marchant or Dan Ruggiero, 114 Reyniers Life Bldg., Notre Dame, IN 46556 USA — Broker: Lisa Brandenberger, LisaB@Lhcb.com, Lee Hardeman Customs Broker, Inc., 5036 Clark Howell Hwy, College Park, GA 30349, phone 404 361 1114 ext 483, fax 404 361 1314
+contacts: Mitchell Wayne <mitchell.wayne@cern.ch>; Reyer Band <rband3@nd.edu>
+
+NTU — No.1, Sec.4, Roosevelt Rd., Astro-Math building R920, National Taiwan University, Taipei, 10617, Taiwan
+contacts: NTU MAC Team <ntu.mac@cern.ch>; Rong-Shyang Lu <Rong-Shyang.Lu@cern.ch> (cc tchuang@phys.ntu.edu.tw) [phone +886233668648]; Tzu-Chuan Huang <tchuang@phys.ntu.edu.tw> (cc Rong-Shyang.Lu@cern.ch)
+
+Brown — 184 Hope Street, Dept of Physics, c/o Nick Hinton, Providence, RI 02912 — Broker: J.F. Moran Company, Inc. (Scott Chipperfield, Jessica Bonneau, George Robson: schipperfield@jfmoran.com, jbonneau@jfmoran.com, grobson@jfmoran.com), Smithfield 475 Douglas Pike
+contacts: Nick Hinton <nicholas_hinton@brown.edu> [phone 401 863 5813]; Ulrich Heintz <ulrich_heintz@brown.edu> [phone +1 (617) 959-0687]
+
+NIU — 180 W Stadium Drive, Central Receiving, Northern Illinois University, DeKalb, IL, 60115, USA
+contacts: Kurt Francis <kfrancis3@niu.edu> (cc vzutshi@niu.edu); Vishnu Zutshi <vzutshi@niu.edu>
+
+LLR / LLR Electronics — Laboratoire LLR, Aile 4, 1er etage, Ecole Polytechnique, Route de Saclay, 91128 Palaiseau, France — EORI: FR18008901303720
+contacts: Leo Eychenne <eychenne@llr.in2p3.fr> (cc olivier.andre.davignon@cern.ch); Olivier Davignon <olivier.andre.davignon@cern.ch>; Stepan Obraztsov <Stepan.Obraztsov@cern.ch>
+
+FSU — Department of Physics, 77 Chieftain Way, Tallahassee, FL 32306 USA — Broker: John S. James, Co., atlimports@johnsjames.com & Yvonne.Turner@johnsjames.com, (470) 312-2534
+contacts: Danish Alam <danish.alam@cern.ch> (cc ryohay@fsu.edu); Rachel Yohay <ryohay@fsu.edu>; Ted Kolberg <ted.ritchie.kolberg@cern.ch>
+
+KSU — Electronics Design Laboratory, 1220 N Martin Luther King Jr Dr., 119 Burt Hall, Manhattan, KS, 66506
+contacts: Richard St. Jacques <Therick128@ksu.edu> [phone (785) 532-7826 / (401) 241-0181]
+
+SINP — 1/AF Bidhannagar, Salt Lake Sector 1, Kolkata, India, 700064
+contacts: Satyaki Bhattacharya <bhattacharya.satyaki@gmail.com>
+
+GTU — 77 Kostava Str, Tbilisi 0175, Georgia
+contacts: Zviadi Tsamalaidze <zviadi.tsamalaidze@cern.ch>
