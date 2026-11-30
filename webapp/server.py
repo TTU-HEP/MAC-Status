@@ -226,13 +226,12 @@ def log_question(user, ip, question, tokens, n_queries, status):
 
 
 def trim_history(messages: list):
-    """Keep only the last MAX_HISTORY_QUESTIONS question/answer exchanges.
-    Cuts only at plain-text user questions, so tool_use/tool_result pairs
-    stay intact."""
-    starts = [i for i, m in enumerate(messages)
-              if m["role"] == "user" and isinstance(m["content"], str)]
-    if len(starts) > MAX_HISTORY_QUESTIONS:
-        del messages[: starts[-MAX_HISTORY_QUESTIONS]]
+    """Compact the session history: drop thinking blocks from completed
+    assistant turns (their signatures bind to the exact conversation prefix
+    and 400 the next request once anything before them is trimmed) and keep
+    only the last MAX_HISTORY_QUESTIONS exchanges, cutting at plain-text
+    user questions so tool_use/tool_result pairs stay intact."""
+    base.compact_history(messages, MAX_HISTORY_QUESTIONS)
 
 
 # ----------------------------------------

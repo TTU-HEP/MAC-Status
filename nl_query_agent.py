@@ -721,6 +721,54 @@ async def run_plot_request(db, spec):
             f"user: {os.path.relpath(path)}"), path
 
 
+# Conversation-history compaction: keeps multi-turn context without the
+# API's thinking-block signature binding breaking after trimming.
+MAX_HISTORY_EXCHANGES = int(os.getenv("MAC_AGENT_HISTORY_EXCHANGES", "20"))
+
+
+def sanitize_assistant_content(content):
+    """Convert a stored assistant turn to plain dict blocks, DROPPING
+    thinking/redacted_thinking blocks. Their signatures are bound to the
+    exact conversation prefix at creation time, so once earlier history is
+    trimmed (or blocks are replayed in any altered context) the API rejects
+    the request with 'Invalid signature in thinking block'. Past turns may
+    legally omit thinking blocks, so completed exchanges are stored without
+    them; text and tool_use blocks are kept."""
+    if isinstance(content, str):
+        return content
+    out = []
+    for b in content:
+        is_dict = isinstance(b, dict)
+        btype = b.get("type") if is_dict else getattr(b, "type", None)
+        if btype == "text":
+            text = b.get("text") if is_dict else getattr(b, "text", "")
+            if text:
+                out.append({"type": "text", "text": text})
+        elif btype == "tool_use":
+            out.append({
+                "type": "tool_use",
+                "id": b["id"] if is_dict else b.id,
+                "name": b["name"] if is_dict else b.name,
+                "input": b["input"] if is_dict else b.input,
+            })
+    return out or [{"type": "text", "text": "(no visible content)"}]
+
+
+def compact_history(messages, max_exchanges=MAX_HISTORY_EXCHANGES):
+    """Compact completed exchanges in place: sanitize assistant turns (see
+    sanitize_assistant_content) and keep only the last max_exchanges
+    questions. Cuts only at plain-text user questions, so tool_use /
+    tool_result pairs stay intact. Call this BETWEEN questions, never inside
+    a tool loop (the in-flight assistant turn must stay verbatim)."""
+    for m in messages:
+        if m["role"] == "assistant":
+            m["content"] = sanitize_assistant_content(m["content"])
+    starts = [i for i, m in enumerate(messages)
+              if m["role"] == "user" and isinstance(m["content"], str)]
+    if len(starts) > max_exchanges:
+        del messages[: starts[-max_exchanges]]
+
+
 def build_system_prompt(schema_text: str) -> str:
     categories = "\n".join(
         f"- {cat}: {', '.join(tables)}" for cat, tables in CATEGORY_TABLES.items()
@@ -896,6 +944,7 @@ class Agent:
                     f"{SESSION_TOKEN_CAP:,}). Restart the agent, or raise "
                     f"MAC_AGENT_SESSION_TOKEN_CAP.")
         self.last_query_tokens = 0
+        compact_history(self.messages)  # completed exchanges only
         self.messages.append({"role": "user", "content": question})
         for _ in range(MAX_TOOL_TURNS):
             response = self.client.messages.create(
