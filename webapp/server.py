@@ -68,6 +68,7 @@ USER_DAILY_TOKENS = int(os.getenv("MACDB_WEB_USER_DAILY_TOKENS", "1000000"))
 SITE_DAILY_TOKENS = int(os.getenv("MACDB_WEB_DAILY_TOKENS", "5000000"))
 MAX_HISTORY_QUESTIONS = 8        # earlier questions are dropped from context
 SESSION_IDLE_S = 3 * 3600        # conversations forgotten after 3 h idle
+COMPACT_INTERVAL_S = int(os.getenv("MACDB_WEB_COMPACT_S", str(6 * 3600)))
 COOKIE = "macdb_session"
 COOKIE_MAX_AGE = 14 * 86400
 MAX_QUESTION_CHARS = 2000
@@ -496,9 +497,45 @@ async def run_question(sess: Session, user: str, ip: str, question: str, emit):
 
 
 # ----------------------------------------
+# Periodic session sweep: every COMPACT_INTERVAL_S (default 6 h), drop idle
+# conversations and compact every live user's history, so long-lived sessions
+# shed thinking blocks and old exchanges even when nobody asks a question.
+# ----------------------------------------
+async def compact_all_sessions():
+    now = time.time()
+    dropped = compacted = 0
+    for sid in [s for s, v in SESSIONS.items() if now - v.last_seen > SESSION_IDLE_S]:
+        SESSIONS.pop(sid, None)
+        dropped += 1
+    for sess in list(SESSIONS.values()):
+        if sess.lock.locked():  # mid-question: run_question compacts when done
+            continue
+        async with sess.lock:
+            trim_history(sess.messages)
+            compacted += 1
+    if dropped or compacted:
+        print(f"[sweep] sessions: {compacted} compacted, {dropped} idle dropped, "
+              f"{len(SESSIONS)} live")
+
+
+async def session_sweeper():
+    while True:
+        await asyncio.sleep(COMPACT_INTERVAL_S)
+        try:
+            await compact_all_sessions()
+        except Exception as err:
+            print(f"[sweep] error: {err}")
+
+
+# ----------------------------------------
 # Web routes
 # ----------------------------------------
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.on_event("startup")
+async def start_session_sweeper():
+    asyncio.create_task(session_sweeper())
 
 
 def login_page(error: str = "") -> HTMLResponse:
