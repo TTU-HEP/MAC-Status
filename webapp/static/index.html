@@ -247,6 +247,13 @@
   .img-card figcaption { font-size:12px; color:var(--muted); margin-top:8px; line-height:1.6; }
   .img-card figcaption b { font-weight:600; color:var(--text); }
   .img-card figcaption > span + span::before { content:"·"; margin:0 6px; color:var(--faint); }
+  .report-card { display:flex; align-items:center; gap:12px; margin:12px 0 4px; padding:12px 14px;
+    max-width:420px; border:1px solid var(--border); border-radius:12px; background:var(--surface);
+    color:var(--text); text-decoration:none; }
+  .report-card:hover { border-color:var(--accent); }
+  .report-card .pdf { flex:none; width:40px; height:48px; border-radius:6px; background:var(--accent-soft);
+    color:var(--accent); font:700 11px/48px system-ui, sans-serif; text-align:center; }
+  .report-card small { color:var(--muted); }
   .chip {
     background:var(--warn-bg); color:var(--warn-text); border:1px solid var(--warn-border);
     border-radius:5px; padding:0 5px; font-weight:600;
@@ -525,6 +532,12 @@ async function ask(question) {
         if (lastText) lastText.classList.add('interim');
         add(chartHtml(ev));
         bubble.querySelectorAll('img').forEach((im) => im.addEventListener('load', () => { if (nearBottom()) toBottom(); }, { once: true }));
+        break;
+      case 'report':
+        if (lastText) lastText.classList.add('interim');
+        add(`<a class="report-card" href="${esc(ev.url)}" target="_blank" rel="noopener">` +
+          `<span class="pdf">PDF</span><span><b>${esc(ev.title)}</b><br>` +
+          `<small>${esc(String(ev.pages))} pages · click to open or download</small></span></a>`);
         break;
       case 'rejected': add(`<div class="notice">A query was rejected by the read-only checker: ${esc(ev.reason)}</div>`); break;
       case 'db_error': add(`<div class="notice">Database error (Dobby will retry): ${esc(ev.error)}</div>`); break;
