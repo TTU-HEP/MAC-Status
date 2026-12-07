@@ -462,30 +462,30 @@ async def run_question(sess: Session, user: str, ip: str, question: str, emit):
             if stop:
                 status = "capped"
                 await emit({"type": "notice", "text": stop})
-                del messages[start:]
                 return
         status = "too_many_queries"
         await emit({"type": "notice",
                     "text": "Stopped: too many query attempts for one question."})
-        del messages[start:]
     except asyncio.CancelledError:
         status = "cancelled"
-        del messages[start:]
         raise
     except anthropic.APIError as err:
         status = "api_error"
         await emit({"type": "error", "text": f"Claude API error: {err}"})
-        del messages[start:]
     except (asyncpg.PostgresError, OSError) as err:
         status = "db_error"
         await emit({"type": "error", "text": f"Database connection error: {err}"})
-        del messages[start:]
     except Exception as err:  # never leave the browser hanging
         status = "error"
         print(f"[error] {type(err).__name__}: {err}")
         await emit({"type": "error", "text": f"Unexpected server error: {type(err).__name__}"})
-        del messages[start:]
     finally:
+        # Roll back any failed exchange HERE, not in the except branches: a
+        # cancellation landing on an emit() await inside a handler would skip
+        # a rollback placed after it and leave a dangling tool_use turn that
+        # 400s every later request. finally always runs, before any emit.
+        if status != "ok":
+            del messages[start:]
         trim_history(messages)
         log_question(user, ip, question, tokens, n_queries, status)
         try:

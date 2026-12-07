@@ -778,15 +778,52 @@ def sanitize_assistant_content(content):
     return out or [{"type": "text", "text": "(no visible content)"}]
 
 
+INTERRUPTED_RESULT = ("Interrupted: this tool call never ran (the exchange was "
+                      "cut short). Run the query again if the answer still "
+                      "needs it.")
+
+
+def repair_tool_pairs(messages):
+    """Heal dangling tool calls in place. An exchange interrupted between the
+    assistant's tool_use and the tool results (crash, cancellation, Ctrl-C)
+    leaves tool_use blocks with no tool_result in the next message, and every
+    later request 400s ('tool_use ids were found without tool_result blocks
+    immediately after'). Give each unpaired tool_use a synthetic result so the
+    history satisfies the API's pairing rule again. Assistant content must
+    already be plain dicts (run sanitize_assistant_content first)."""
+    i = 0
+    while i < len(messages):
+        m = messages[i]
+        ids = [b["id"] for b in m["content"]
+               if isinstance(b, dict) and b.get("type") == "tool_use"
+               ] if m["role"] == "assistant" and isinstance(m["content"], list) else []
+        if ids:
+            nxt = messages[i + 1] if i + 1 < len(messages) else None
+            have = set()
+            if (nxt and nxt["role"] == "user" and isinstance(nxt["content"], list)):
+                have = {b.get("tool_use_id") for b in nxt["content"]
+                        if isinstance(b, dict) and b.get("type") == "tool_result"}
+            missing = [{"type": "tool_result", "tool_use_id": tid,
+                        "content": INTERRUPTED_RESULT}
+                       for tid in ids if tid not in have]
+            if missing and have:  # partial results: complete that message
+                nxt["content"] = list(nxt["content"]) + missing
+            elif missing:  # no results at all: insert them
+                messages.insert(i + 1, {"role": "user", "content": missing})
+        i += 1
+
+
 def compact_history(messages, max_exchanges=MAX_HISTORY_EXCHANGES):
     """Compact completed exchanges in place: sanitize assistant turns (see
-    sanitize_assistant_content) and keep only the last max_exchanges
-    questions. Cuts only at plain-text user questions, so tool_use /
-    tool_result pairs stay intact. Call this BETWEEN questions, never inside
-    a tool loop (the in-flight assistant turn must stay verbatim)."""
+    sanitize_assistant_content), repair dangling tool calls (see
+    repair_tool_pairs) and keep only the last max_exchanges questions. Cuts
+    only at plain-text user questions, so tool_use / tool_result pairs stay
+    intact. Call this BETWEEN questions, never inside a tool loop (the
+    in-flight assistant turn must stay verbatim)."""
     for m in messages:
         if m["role"] == "assistant":
             m["content"] = sanitize_assistant_content(m["content"])
+    repair_tool_pairs(messages)
     starts = [i for i, m in enumerate(messages)
               if m["role"] == "user" and isinstance(m["content"], str)]
     if len(starts) > max_exchanges:
@@ -990,6 +1027,16 @@ class Agent:
                     f"MAC_AGENT_SESSION_TOKEN_CAP.")
         self.last_query_tokens = 0
         compact_history(self.messages)  # completed exchanges only
+        start = len(self.messages)
+        try:
+            return await self._ask(question)
+        except BaseException:
+            # drop the interrupted exchange so no dangling tool_use turn
+            # poisons every later request
+            del self.messages[start:]
+            raise
+
+    async def _ask(self, question: str) -> str:
         self.messages.append({"role": "user", "content": question})
         for _ in range(MAX_TOOL_TURNS):
             response = self.client.messages.create(
