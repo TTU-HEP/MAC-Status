@@ -38,7 +38,7 @@ import re
 import secrets
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -55,6 +55,7 @@ from fastapi.responses import (  # noqa: E402
 
 import nl_query_agent as base  # noqa: E402
 import plotting  # noqa: E402
+from reports import make_report as report  # noqa: E402
 
 # ----------------------------------------
 # Configuration
@@ -75,6 +76,8 @@ DATA_DIR = os.path.join(HERE, "data")
 USAGE_LOG = os.path.join(DATA_DIR, "usage.jsonl")
 INDEX_HTML = os.path.join(HERE, "static", "index.html")
 CHART_DIR = os.path.join(DATA_DIR, "charts")
+REPORT_DIR = os.path.join(DATA_DIR, "reports")
+REPORT_MAX_AGE_DAYS = 90
 PLOT_MAX_ROWS = 20000
 
 AUTH = bool(PASSWORD)  # no password set: open site, users tracked by IP
@@ -110,7 +113,55 @@ categories, stacked=true for stacked bars. For counts over time, make x a date c
 - After make_plot, the chart is already displayed; describe in a sentence or two what it \
 shows using the numbers in the tool result, flag outliers as usual, and do not speculate \
 about causes. If make_plot returns an error, fix the spec or query and try again.
+- REPORTS (make_report tool): when the user asks for a report — "daily/weekly/monthly \
+report", "report for November", "MAC report from X to Y" — call make_report ONCE with the date \
+range; do not run SQL or make_plot for it. Use exactly these ranges (start to end, inclusive): \
+daily / "today's report" = {today} to {today}; "yesterday" = {yesterday} to {yesterday}; weekly / \
+"this week" = {week_start} to {today}; "last week" = {last_week_start} to {last_week_end}; monthly / \
+"this month" = {month_start} to {today}; "last month" = {last_month_start} to {last_month_end}; another \
+named month = that whole calendar month; explicit dates as given. The PDF (slides: at a glance, production, IV curves, \
+testing results, alignment, environment, backup) is delivered to the user automatically. Then reply with 3-5 \
+short bullet highlights taken from the numbers the tool returns: modules assembled vs the \
+previous period, finished vs half-way, flagged IV scans, modules graded C/D/F and their failed \
+subgrade, alignment outside tolerance, and anything notable in the environment (humidity or \
+particle peaks). Quote numbers only; no speculation about causes; do not repeat every number.
 - Today's date is {today}."""
+
+REPORT_TOOL = {
+    "name": "make_report",
+    "description": (
+        "Build the TTU MAC Report PDF (slides) for a date range: title (TTU MAC Report "
+        "<start> to <end>, author Dobby), at a glance, production, IV curves, testing "
+        "results, alignment (standard accuracy plot), environment (temperature, "
+        "humidity, particle counts) and a backup slide of alignment outliers with their "
+        "assembly tray and position. Uses fixed read-only queries; the PDF is delivered "
+        "to the user automatically. Returns the report's key numbers as JSON."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "start": {"type": "string", "description": "first day, YYYY-MM-DD"},
+            "end": {"type": "string", "description": "last day (inclusive), YYYY-MM-DD"},
+        },
+        "required": ["start", "end"],
+    },
+}
+
+
+def report_dates(today: date) -> dict:
+    """Concrete date ranges for the REPORTS instructions (models miscount days)."""
+    week_start, _ = report.period_range("weekly", today)
+    month_start = today.replace(day=1)
+    last_month_end = month_start - timedelta(days=1)
+    monday = today - timedelta(days=today.weekday())
+    return {"today": today.isoformat(),
+            "yesterday": (today - timedelta(days=1)).isoformat(),
+            "week_start": week_start.isoformat(),
+            "last_week_start": (monday - timedelta(days=7)).isoformat(),
+            "last_week_end": (monday - timedelta(days=1)).isoformat(),
+            "month_start": month_start.isoformat(),
+            "last_month_start": last_month_end.replace(day=1).isoformat(),
+            "last_month_end": last_month_end.isoformat()}
 
 
 # ----------------------------------------
@@ -248,7 +299,7 @@ async def system_blocks():
             if old not in prompt:
                 print(f"[warn] prompt text not found, not adapted: {old[:50]}...")
             prompt = prompt.replace(old, new)
-        prompt += WEB_ADDENDUM.format(today=today)
+        prompt += WEB_ADDENDUM.format(**report_dates(date.today()))
         PROMPT_CACHE.update(day=today, system=[
             {"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}}
         ])
@@ -319,10 +370,34 @@ async def handle_plot(spec, emit) -> tuple[str, bool]:
             f"Plotted series:\n{summary}"), True
 
 
+async def handle_report(spec, emit) -> tuple[str, bool]:
+    """Run one make_report call. Returns (text for the model, whether it ran)."""
+    try:
+        start = date.fromisoformat(str(spec.get("start", "")).strip())
+        end = date.fromisoformat(str(spec.get("end", "")).strip())
+        report.check_range(start, end)
+    except ValueError as err:
+        return f"make_report error: {err}. Give start and end as YYYY-MM-DD, start <= end.", False
+    if start > date.today():
+        return "make_report error: the period starts in the future.", False
+    try:
+        path, summary = await report.build_report(start, end, REPORT_DIR, DB._conn_kwargs)
+    except (asyncpg.PostgresError, OSError, asyncio.TimeoutError) as err:
+        await emit({"type": "db_error", "error": str(err)})
+        return f"Database error while building the report: {err}", False
+    await emit({"type": "report", "url": "reports/" + os.path.basename(path),
+                "title": f"TTU MAC Report {start} to {end}", "pages": summary["slides"]})
+    return ("Report built and delivered to the user as a PDF "
+            f"({summary['slides']} slides: {', '.join(summary['sections'])}).\n"
+            "Key numbers (JSON):\n" + json.dumps(summary, default=str, separators=(",", ":"))), True
+
+
 async def handle_tool(name, tool_input, emit) -> tuple[str, bool]:
     """Run one tool call. Returns (text for the model, whether it ran)."""
     if name == "make_plot":
         return await handle_plot(tool_input, emit)
+    if name == "make_report":
+        return await handle_report(tool_input, emit)
     sql = tool_input.get("sql", "")
     try:
         cleaned = base.validate_sql(sql)
@@ -355,7 +430,7 @@ async def run_question(sess: Session, user: str, ip: str, question: str, emit):
         for _ in range(base.MAX_TOOL_TURNS):
             async with CLIENT.messages.stream(
                 model=base.MODEL, max_tokens=1500, system=system,
-                tools=[RUN_SQL_TOOL, plotting.PLOT_TOOL], messages=messages,
+                tools=[RUN_SQL_TOOL, plotting.PLOT_TOOL, REPORT_TOOL], messages=messages,
             ) as stream:
                 async for event in stream:
                     if event.type == "text":
@@ -621,6 +696,29 @@ async def chart(name: str, request: Request):
     return FileResponse(path)
 
 
+@app.get("/reports/{name}")
+async def report_file(name: str, request: Request):
+    if not read_cookie(request):
+        return JSONResponse({"error": "signed out"}, status_code=401)
+    name = os.path.basename(name)
+    path = os.path.join(REPORT_DIR, name)
+    if not name.endswith(".pdf") or not os.path.isfile(path):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return FileResponse(path, media_type="application/pdf", filename=name,
+                        content_disposition_type="inline")
+
+
+def cleanup_reports():
+    """Delete report PDFs older than REPORT_MAX_AGE_DAYS."""
+    if not os.path.isdir(REPORT_DIR):
+        return
+    cutoff = time.time() - REPORT_MAX_AGE_DAYS * 86400
+    for name in os.listdir(REPORT_DIR):
+        p = os.path.join(REPORT_DIR, name)
+        if name.endswith((".pdf", ".tmp")) and os.path.getmtime(p) < cutoff:
+            os.remove(p)
+
+
 @app.get("/plots/{name}")
 async def plot(name: str, request: Request):
     if not read_cookie(request):
@@ -659,6 +757,7 @@ button{margin-top:18px;width:100%;padding:10px;border:0;border-radius:16px;backg
 if __name__ == "__main__":
     load_usage_log()
     plotting.cleanup(CHART_DIR)
+    cleanup_reports()
     if CLIENT is None:
         print("[warn] ANTHROPIC_API_KEY not set: the site will load but cannot answer.")
     print(f"MAC database Q&A on http://{HOST}:{PORT}/ (model {base.MODEL})")
