@@ -4,3 +4,6 @@ venv/
 webapp/data/
 *.bak-*
 reports/output/
+
+# Shipping contact directory (personal data; kept local only)
+dbase_info/shipping_contacts.txt
