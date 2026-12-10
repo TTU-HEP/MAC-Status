@@ -55,6 +55,10 @@ MAX_ROWS = 500          # hard cap on rows fetched per query
 MODEL_ROW_SAMPLE = 50   # rows echoed back to the model for summarizing
 MAX_TOOL_TURNS = 8
 STATEMENT_TIMEOUT_MS = "30000"
+# Per-response output budget. Long SQL (multi-table UNIONs) lives inside
+# tool_use input blocks, which count against this; too small a value cuts
+# the model off mid tool call and the question dies with no answer.
+MAX_OUTPUT_TOKENS = int(os.getenv("MAC_AGENT_MAX_OUTPUT_TOKENS", "4000"))
 
 # Token accounting: caps on total tokens processed (input + cache + output)
 QUERY_TOKEN_CAP = int(os.getenv("MAC_AGENT_QUERY_TOKEN_CAP", "100000"))
@@ -813,6 +817,37 @@ def repair_tool_pairs(messages):
         i += 1
 
 
+TRUNCATED_NUDGE = (
+    "[system] Your previous reply hit the output-token limit and was cut off "
+    "mid tool call, so nothing ran. Try again more compactly: shorter prose, "
+    "SQL that selects only the needed columns, or the work split into "
+    "smaller queries."
+)
+
+
+def _block_type(b) -> str:
+    return b.get("type") if isinstance(b, dict) else getattr(b, "type", "")
+
+
+def handle_truncation(messages) -> bool:
+    """Call right after appending an assistant turn whose stop_reason was
+    'max_tokens'. If the cut landed inside a tool call, the tool_use blocks
+    are unusable (truncated input JSON) and the question would otherwise die
+    with no answer: strip them, nudge the model, and return True (retry the
+    request). If only plain text was cut, return False (keep the partial
+    answer and tell the user it was cut off)."""
+    content = messages[-1]["content"]
+    if not any(_block_type(b) == "tool_use" for b in content):
+        return False
+    kept = [b for b in content if _block_type(b) == "text"]
+    if not kept:
+        # an assistant turn needs content, and roles must alternate
+        kept = [{"type": "text", "text": "(reply cut off by the output limit)"}]
+    messages[-1]["content"] = kept
+    messages.append({"role": "user", "content": TRUNCATED_NUDGE})
+    return True
+
+
 def compact_history(messages, max_exchanges=MAX_HISTORY_EXCHANGES):
     """Compact completed exchanges in place: sanitize assistant turns (see
     sanitize_assistant_content), repair dangling tool calls (see
@@ -1041,7 +1076,7 @@ class Agent:
         for _ in range(MAX_TOOL_TURNS):
             response = self.client.messages.create(
                 model=MODEL,
-                max_tokens=1500,
+                max_tokens=MAX_OUTPUT_TOKENS,
                 system=self.system,
                 tools=[RUN_SQL_TOOL, MAKE_PLOT_TOOL],
                 messages=self.messages,
@@ -1052,10 +1087,19 @@ class Agent:
             self.messages.append(
                 {"role": "assistant", "content": response.content}
             )
+            text = "".join(b.text for b in response.content if b.type == "text")
+            if response.stop_reason == "max_tokens":
+                if handle_truncation(self.messages):
+                    if self.last_query_tokens < QUERY_TOKEN_CAP:
+                        continue  # retry: the cut killed the tool call
+                    return ("Stopped: the reply was cut off by the output "
+                            "limit and the per-query token cap is reached. "
+                            "Try a narrower question.")
+                return scrub_reply(text) + (
+                    "\n\n[Answer cut off by the output limit — ask a "
+                    "narrower question for the rest.]")
             if response.stop_reason != "tool_use":
-                return scrub_reply(
-                    "".join(b.text for b in response.content if b.type == "text")
-                )
+                return scrub_reply(text)
             tool_results = []
             for block in response.content:
                 if block.type == "tool_use":
