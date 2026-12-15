@@ -4,8 +4,22 @@
     {
       "name": "mac-agent-ui",
       "runtimeExecutable": "./venv/bin/python3",
-      "runtimeArgs": ["web_ui.py"],
+      "runtimeArgs": [
+        "web_ui.py"
+      ],
       "port": 8765
+    },
+    {
+      "name": "dobby-webapp-local",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": [
+        "MACDB_WEB_BACKEND=claude-login",
+        "MACDB_WEB_USER_DAILY_TOKENS=50000000",
+        "MACDB_WEB_DAILY_TOKENS=50000000",
+        "./venv/bin/python3",
+        "webapp/server.py"
+      ],
+      "port": 8510
     }
   ]
 }

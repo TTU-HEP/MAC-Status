@@ -32,6 +32,8 @@ import asyncio
 import json
 import math
 import os
+import re
+import threading
 import sys
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
@@ -308,7 +310,7 @@ def analyze_iv(rows):
         flags = []
         if prog and vmax < 0.95 * prog:
             if cur[-1] >= COMPLIANCE_A:
-                flags.append(f"compliance stop at {vmax:.0f} V")
+                flags.append(f"compliance stop at {vmax:.0f} of {prog:.0f} V")
             else:
                 flags.append(f"incomplete scan: {vmax:.0f} of {prog:.0f} V")
         if i500 is not None and i500 >= IV_GRADE_A_LIMIT:
@@ -334,6 +336,84 @@ def _num(v):
     return None if v is None else float(v)
 
 
+def inspection_stats(rows):
+    g = Counter((r["grade"] or "none") for r in rows)
+    xy = [(abs(_num(r["x_offset_mu"])), abs(_num(r["y_offset_mu"]))) for r in rows
+          if r["x_offset_mu"] is not None and r["y_offset_mu"] is not None]
+    ang = [abs(_num(r["ang_offset_deg"])) for r in rows if r["ang_offset_deg"] is not None]
+    return {"n": len(rows), "grades": dict(sorted(g.items())),
+            "within_50um": sum(max(p) <= 50 for p in xy),
+            "within_100um": sum(max(p) <= 100 for p in xy),
+            "outside_100um": [r["name"] for r in rows
+                              if r["x_offset_mu"] is not None and r["y_offset_mu"] is not None
+                              and max(abs(_num(r["x_offset_mu"])),
+                                      abs(_num(r["y_offset_mu"]))) > 100],
+            "with_offsets": len(xy),
+            "within_0.02deg": sum(a <= ANGLE_GOOD for a in ang),
+            "within_0.04deg": sum(a <= ANGLE_LIMIT for a in ang),
+            "with_angle": len(ang),
+            "grade_c": [r["name"] for r in rows if (r["grade"] or "") == "C"]}
+
+
+# Alignment diagnosis (provisional thresholds; the grading scheme only defines
+# the 50 / 100 um and 0.02 / 0.04 deg tolerances):
+#  - "suspect": a value 10x the good tolerance or more, or NaN — so far out
+#    of the grading range that the MEASUREMENT or its entry should be checked
+#    before reading it as a placement error.
+#  - "shift": the mean offset of a set, when it is large against the tolerance.
+OFFSET_SUSPECT, ANGLE_SUSPECT = 10 * 50, 10 * 0.02     # um, deg
+SHIFT_MIN_N, SHIFT_OFFSET, SHIFT_ANGLE = 10, 20.0, 0.01  # assemblies, um, deg
+POSITION_MIN_N, POSITION_SHIFT = 5, 30.0                 # assemblies, um
+
+
+def alignment_diagnosis(rows):
+    """Flags for one set of inspection rows (protomodules OR modules)."""
+    suspect, clean = [], []
+    for r in rows:
+        vals = {k: (None if r[k] is None else _num(r[k]))
+                for k in ("x_offset_mu", "y_offset_mu", "ang_offset_deg")}
+        why = []
+        if any(v is not None and v != v for v in vals.values()):
+            why.append("NaN stored")
+        for k, unit, lim in (("x_offset_mu", "um", OFFSET_SUSPECT),
+                             ("y_offset_mu", "um", OFFSET_SUSPECT),
+                             ("ang_offset_deg", "deg", ANGLE_SUSPECT)):
+            v = vals[k]
+            if v is not None and v == v and abs(v) >= lim:
+                why.append(f"{k.split('_')[0]} = {v:.4g} {unit}")
+        if why:
+            suspect.append({"name": r["name"], "values": ", ".join(why)})
+        else:
+            clean.append((r, vals))
+    out = {"suspect_measurements": suspect, "mean_offset": {}, "shifts": [],
+           "positions": []}
+    for k, label, lim, nd in (("x_offset_mu", "x_um", SHIFT_OFFSET, 1),
+                              ("y_offset_mu", "y_um", SHIFT_OFFSET, 1),
+                              ("ang_offset_deg", "angle_deg", SHIFT_ANGLE, 4)):
+        v = [vals[k] for _, vals in clean if vals[k] is not None]
+        if not v:
+            continue
+        mean = sum(v) / len(v)
+        std = (sum((x - mean) ** 2 for x in v) / len(v)) ** 0.5
+        out["mean_offset"][label] = {"mean": round(mean, nd), "std": round(std, nd),
+                                     "n": len(v)}
+        if len(v) >= SHIFT_MIN_N and abs(mean) >= lim and abs(mean) > 3 * std / len(v) ** 0.5:
+            out["shifts"].append(f"mean {label.replace('_', ' [')}] = {mean:+.{nd}f} "
+                                 f"over {len(v)} assemblies (std {std:.{nd}f})")
+    groups = defaultdict(list)
+    for r, vals in clean:
+        if "tray" in r.keys() and r["tray"] is not None and r["position"] is not None:
+            groups[(str(r["tray"]), str(r["position"]))].append(vals)
+    for (tray, pos), items in groups.items():
+        for k, label in (("x_offset_mu", "x"), ("y_offset_mu", "y")):
+            v = [i[k] for i in items if i[k] is not None]
+            if len(v) >= POSITION_MIN_N and abs(sum(v) / len(v)) >= POSITION_SHIFT:
+                out["positions"].append({"tray": tray, "position": pos, "axis": label,
+                                         "mean_um": round(sum(v) / len(v), 1), "n": len(v)})
+    out["positions"] = sorted(out["positions"], key=lambda g: -abs(g["mean_um"]))[:6]
+    return out
+
+
 def analyze(data, start, end):
     mods = data["modules"]
     stages = Counter(stage_of(r) for r in mods)
@@ -351,23 +431,7 @@ def analyze(data, start, end):
     ratios = sorted(c["i500"] / r["i500"] for _n, r, c in pairs if r["i500"] > 0)
     inprog = Counter(stage_of(r) for r in data["in_progress"])
 
-    def insp(rows):
-        g = Counter((r["grade"] or "none") for r in rows)
-        xy = [(abs(_num(r["x_offset_mu"])), abs(_num(r["y_offset_mu"]))) for r in rows
-              if r["x_offset_mu"] is not None and r["y_offset_mu"] is not None]
-        ang = [abs(_num(r["ang_offset_deg"])) for r in rows if r["ang_offset_deg"] is not None]
-        return {"n": len(rows), "grades": dict(sorted(g.items())),
-                "within_50um": sum(max(p) <= 50 for p in xy),
-                "within_100um": sum(max(p) <= 100 for p in xy),
-                "outside_100um": [r["name"] for r in rows
-                                  if r["x_offset_mu"] is not None and r["y_offset_mu"] is not None
-                                  and max(abs(_num(r["x_offset_mu"])),
-                                          abs(_num(r["y_offset_mu"]))) > 100],
-                "with_offsets": len(xy),
-                "within_0.02deg": sum(a <= ANGLE_GOOD for a in ang),
-                "within_0.04deg": sum(a <= ANGLE_LIMIT for a in ang),
-                "with_angle": len(ang),
-                "grade_c": [r["name"] for r in rows if (r["grade"] or "") == "C"]}
+    insp = inspection_stats
 
     graded = data["graded"]
     sub = {k: Counter(r[k] for r in graded if r[k])
@@ -446,6 +510,17 @@ def analyze(data, start, end):
             "modules_graded": len(graded),
             "grades": {k: {g: c[g] for g in GRADES if c[g]} for k, c in sub.items()},
             "grade_c_or_f": problems,
+            # exact counts for the model: the list above is shortened before it is
+            # handed over, and a shortened list invites guessing
+            "grade_c_or_f_counts": {
+                "modules": len(problems),
+                "by_final_grade": dict(Counter(p["final"] for p in problems)),
+                "by_failed_subgrade": dict(Counter(
+                    f.split()[0] for p in problems for f in p["failed_subgrades"])),
+                "note": "a module can fail more than one sub-grade; names beyond the "
+                        "listed ones are in the PDF — do not name or characterise "
+                        "modules that are not listed",
+            },
         },
         "alignment": {"protomodules_sensor_wrt_baseplate": insp(data["proto_inspect"]),
                       "modules_pcb_wrt_baseplate": insp(data["module_inspect"])},
@@ -1068,7 +1143,7 @@ def s_failures(d, s, data):
     d.save(fig)
 
 
-def _accuracy_plot(ax, protos, mods):
+def _accuracy_plot(ax, protos, mods, legend_outside=False):
     """The inspection 'accuracy plot', with every inspection of the period:
     offsets w.r.t. the baseplate, 50 / 100 um boxes and the angle gauge."""
     import numpy as np
@@ -1085,10 +1160,22 @@ def _accuracy_plot(ax, protos, mods):
                               (mods, PCB_COLOR, "PCB w.r.t. Baseplate")):
         pts = [(_num(r["x_offset_mu"]), _num(r["y_offset_mu"])) for r in rows
                if r["x_offset_mu"] is not None and r["y_offset_mu"] is not None]
-        # off-scale points are drawn on the edge so they stay visible
-        ax.scatter([min(max(x, -195), 295) for x, _ in pts],
-                   [min(max(y, -195), 295) for _, y in pts],
+        pts = [p for p in pts if p[0] == p[0] and p[1] == p[1]]      # NaN: nothing to draw
+        inside = [(x, y) for x, y in pts if -195 <= x <= 295 and -195 <= y <= 295]
+        ax.scatter([x for x, _ in inside], [y for _, y in inside],
                    color=color, s=16, alpha=0.75, zorder=4, label=f"{name} ({len(pts)})")
+        # off-scale points sit on the edge as an arrow, with their real value
+        for x, y in pts:
+            if (x, y) in inside:
+                continue
+            cx_, cy_ = min(max(x, -195), 295), min(max(y, -195), 295)
+            marker = ("<" if x < -195 else ">") if cx_ != x else ("v" if y < -195 else "^")
+            ax.scatter([cx_], [cy_], color=color, s=46, marker=marker, zorder=5,
+                       edgecolor="black", linewidth=0.5)
+            ax.annotate(f"off scale ({x:.0f}, {y:.0f})", (cx_, cy_),
+                        xytext=(8 if cx_ < 0 else -8, -11), textcoords="offset points",
+                        ha="left" if cx_ < 0 else "right", fontsize=_px(11.5), color=color,
+                        zorder=6)
     ax.set_xlim(-200, 300)
     ax.set_ylim(-200, 300)
     ax.set_aspect("equal")
@@ -1097,8 +1184,12 @@ def _accuracy_plot(ax, protos, mods):
         ax.spines[side].set_visible(True)
     ax.set_xlabel("Δx [µm]")
     ax.set_ylabel("Δy [µm]")
-    ax.legend(loc="upper left", fontsize=_px(14), frameon=True, framealpha=0.9,
-              edgecolor=RULE)
+    if legend_outside:   # above the axes: cannot hide a point drawn at the edge
+        ax.legend(loc="lower left", bbox_to_anchor=(0, 1.01), borderaxespad=0, ncol=3,
+                  fontsize=_px(14), frameon=False, columnspacing=1.4, handletextpad=0.3)
+    else:
+        ax.legend(loc="upper left", fontsize=_px(14), frameon=True, framealpha=0.9,
+                  edgecolor=RULE)
 
     cx, cy, r0, r1, span = 170, 140, 55, 120, 0.05   # gauge, +0.05 deg on the left
 
@@ -1127,6 +1218,112 @@ def _accuracy_plot(ax, protos, mods):
                 v = max(-span, min(span, _num(r["ang_offset_deg"])))
                 ax.plot(*zip((cx, cy - 25), at(v, r1)), color=color, lw=0.7, alpha=0.45,
                         zorder=4)
+
+
+# ----------------------------------------
+# Stand-alone accuracy plot (the webapp's make_alignment_plot tool): the same
+# drawing as the report slide, for chosen modules and/or an inspection period.
+# ----------------------------------------
+_PERIOD = "WHERE i.date_inspect >= $1 AND i.date_inspect < $2"
+_PICK = ("WHERE ($1::text[] IS NULL OR {named}) AND ($2::date IS NULL OR i.date_inspect >= $2) "
+         "AND ($3::date IS NULL OR i.date_inspect < $3)")
+assert _PERIOD in SQL_PROTO_INSPECT and _PERIOD in SQL_MODULE_INSPECT
+SQL_PROTO_ALIGNMENT = SQL_PROTO_INSPECT.replace(_PERIOD, _PICK.format(
+    named="i.proto_name ILIKE ANY($1) OR i.proto_name IN "
+          "(SELECT proto_name FROM module_info WHERE module_name ILIKE ANY($1))"))
+SQL_MODULE_ALIGNMENT = SQL_MODULE_INSPECT.replace(_PERIOD, _PICK.format(
+    named="i.module_name ILIKE ANY($1)"))
+MAX_ALIGNMENT_NAMES = 60
+MAX_ALIGNMENT_LATEST = 60
+# The N most recently INSPECTED module assemblies: ranked by the date and time
+# of each module's latest inspection (module_inspect.date_inspect, time_inspect)
+# — not by serial number or assembly date — optionally among name matches
+# and/or inspections dated inside a period.
+SQL_LATEST_INSPECTED = """
+SELECT module_name FROM (
+  SELECT DISTINCT ON (i.module_no) i.module_name, i.date_inspect, i.time_inspect
+  FROM module_inspect i
+  WHERE i.date_inspect IS NOT NULL
+    AND ($2::text[] IS NULL OR i.module_name ILIKE ANY($2))
+    AND ($3::date IS NULL OR i.date_inspect >= $3)
+    AND ($4::date IS NULL OR i.date_inspect < $4)
+  ORDER BY i.module_no, i.date_inspect DESC, i.time_inspect DESC NULLS LAST, i.module_row_no DESC
+) x
+ORDER BY date_inspect DESC, time_inspect DESC NULLS LAST, module_name DESC
+LIMIT $1"""
+ANNOTATE_UP_TO = 8            # label the points when this few assemblies are drawn
+
+
+def name_patterns(names) -> list[str]:
+    """ILIKE patterns for part names: a bare number is the serial at the end
+    of the name (119 -> '%0119'), anything else matches as a fragment."""
+    out = []
+    for raw in list(names or [])[:MAX_ALIGNMENT_NAMES]:
+        term = re.sub(r"[^A-Za-z0-9-]", "", str(raw))
+        if term:
+            out.append("%" + term.zfill(4) if term.isdigit() else f"%{term}%")
+    return out
+
+
+async def fetch_alignment(conn_kwargs: dict, patterns=None, start: date | None = None,
+                          end: date | None = None, latest: int | None = None):
+    """Latest inspection of each protomodule and module matching the name
+    patterns and/or inspected in [start, end]. With latest=N, only the N
+    modules with the most recent inspection date/time among that selection
+    (and their protomodules). Returns (protos, modules)."""
+    args = (patterns or None, start, end + timedelta(days=1) if end else None)
+    conn = await asyncpg.connect(**conn_kwargs)
+    try:
+        async with conn.transaction(readonly=True):
+            if latest:
+                names = await conn.fetch(SQL_LATEST_INSPECTED,
+                                         max(1, min(int(latest), MAX_ALIGNMENT_LATEST)),
+                                         *args)
+                if not names:
+                    return [], []
+                args = ([r["module_name"] for r in names], None, None)   # exact names
+            return (await conn.fetch(SQL_PROTO_ALIGNMENT, *args),
+                    await conn.fetch(SQL_MODULE_ALIGNMENT, *args))
+    finally:
+        await conn.close()
+
+
+def render_accuracy_png(protos, mods, title, subtitle="") -> bytes:
+    """The accuracy plot as a PNG, in the report's formatting."""
+    import io
+    import matplotlib
+    from matplotlib.figure import Figure
+    with RENDER_LOCK, matplotlib.rc_context():
+        matplotlib.rcdefaults()
+        _setup()
+        fig = Figure(figsize=(7.6, 8.0), dpi=150, facecolor="white")
+        fig.text(0.06, 0.955, title, fontproperties=FONTS["serif"], fontsize=22, color=TITLE,
+                 va="center")
+        if subtitle:
+            fig.text(0.06, 0.912, subtitle, fontproperties=FONTS["sans"], fontsize=10.5,
+                     color=MUTED, va="center")
+        ax = fig.add_axes([0.14, 0.075, 0.80, 0.76])
+        _accuracy_plot(ax, protos, mods, legend_outside=True)
+        if len({r["name"][-4:] for r in list(protos) + list(mods)}) <= ANNOTATE_UP_TO:
+            # serial alone, unless two different types share it (then type code + serial)
+            types = defaultdict(set)
+            for r in list(protos) + list(mods):
+                types[r["name"][-4:]].add(r["name"][4:9])
+            for rows, color in ((protos, SENSOR_COLOR), (mods, PCB_COLOR)):
+                for r in rows:
+                    if (r["x_offset_mu"] is not None and r["y_offset_mu"] is not None
+                            and _num(r["x_offset_mu"]) == _num(r["x_offset_mu"])):
+                        tag = r["name"][-4:]
+                        if len(types[tag]) > 1:
+                            tag = f"{r['name'][4:9]} {tag}"
+                        ax.annotate(tag,
+                                    (min(max(_num(r["x_offset_mu"]), -195), 295),
+                                     min(max(_num(r["y_offset_mu"]), -195), 295)),
+                                    xytext=(5, 4), textcoords="offset points",
+                                    fontsize=_px(13), color=color, zorder=6)
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png")
+        return buf.getvalue()
 
 
 def s_accuracy(d, s, data):
@@ -1385,7 +1582,20 @@ def _cap_lists(obj, n=15):
     return obj
 
 
+# The slide theme is set through process-global rcParams. A host that draws
+# other figures in the same process (the webapp's charts) points this at its
+# own lock, so the two styles never mix in one figure.
+RENDER_LOCK = threading.RLock()
+
+
 def _render(path, s, data, start, end, generated):
+    import matplotlib
+    with RENDER_LOCK, matplotlib.rc_context():
+        matplotlib.rcdefaults()
+        return _render_slides(path, s, data, start, end, generated)
+
+
+def _render_slides(path, s, data, start, end, generated):
     from matplotlib.backends.backend_pdf import PdfPages
     plt = _setup()
     label = f"{start.isoformat()} to {end.isoformat()}"

@@ -346,7 +346,7 @@
     <nav class="quick" aria-label="Live data">
       <span class="quick-label">Live data</span>
       <button class="chip-btn" data-env="lab"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 14.76V4.5a2 2 0 0 0-4 0v10.26a4 4 0 1 0 4 0Z"/></svg>Lab RH/T</button>
-      <button class="chip-btn" data-env="mmts"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 14.76V4.5a2 2 0 0 0-4 0v10.26a4 4 0 1 0 4 0Z"/></svg>MMTS T</button>
+      <button class="chip-btn" data-env="mmts"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 14.76V4.5a2 2 0 0 0-4 0v10.26a4 4 0 1 0 4 0Z"/></svg>MMTS status</button>
       <button class="chip-btn" id="qlProd"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18M7 16v-5M12 16V6M17 16v-8"/></svg>Production summary</button>
     </nav>
   </div>
@@ -481,7 +481,7 @@ function chartHtml(ev) {
   const shown = ev.rows.length < ev.n_rows ? ` (first ${ev.rows.length} listed)` : '';
   return `<figure class="img-card chart"><a href="${esc(ev.url)}" target="_blank" rel="noopener">` +
     `<img class="big" src="${esc(ev.url)}" alt="${esc(ev.title || 'chart')}"></a>` +
-    `<figcaption>Sketched from the database: a quick look, not a publication plot</figcaption></figure>` +
+    `<figcaption>${esc(ev.caption || 'Sketched from the database: a quick look, not a publication plot')}</figcaption></figure>` +
     `<div class="sql-block"><div class="sql-label">Chart SQL</div><pre>${esc(ev.sql)}</pre></div>` +
     tableHtml(ev, { open: false, summary: `Chart data · ${ev.n_rows.toLocaleString()} rows${shown}` });
 }
@@ -527,7 +527,7 @@ async function ask(question) {
         if (lastText) lastText.classList.add('interim');
         add(`<div class="sql-block"><div class="sql-label">SQL</div><pre>${esc(ev.sql)}</pre></div>`); break;
       case 'table':
-        add(tableHtml(ev)); break;
+        add(tableHtml(ev, ev.label ? { label: ev.label } : {})); break;
       case 'chart':
         if (lastText) lastText.classList.add('interim');
         add(chartHtml(ev));
@@ -590,11 +590,11 @@ async function ask(question) {
 document.querySelectorAll('[data-env]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const src = btn.dataset.env;
-    const title = src === 'lab' ? 'Lab RH & temperature' : 'MMTS temperatures';
+    const title = src === 'lab' ? 'Lab RH, temperature & particle counts' : 'MMTS status';
     const url = `api/env_plot?source=${src}&hours=6&ts=${Date.now()}`;
     addMsg('bot', `<figure class="img-card"><a href="${url}" target="_blank" rel="noopener">` +
       `<img class="big" src="${url}" alt="${title}"></a>` +
-      `<figcaption><b>${title}</b>, past 6 hours, live from the database. Click the button again to refresh.</figcaption></figure>`);
+      `<figcaption><b>${title}</b>, past 6 hours, live from the database. ${src === 'lab' ? 'Particle counts are on a log scale; a zero count is drawn at 1. ' : ''}Click the button again to refresh.</figcaption></figure>`);
   });
 });
 
@@ -605,8 +605,8 @@ $('#qlProd').addEventListener('click', async () => {
     if (r.status === 401) { location.reload(); return; }
     const d = await r.json();
     const total = d.rows.reduce((s, row) => s + Number(row[1]), 0);
-    bubble.innerHTML = `<div class="caption"><p><b>Module production by type and final grade</b> (latest grading run per module, ` +
-      `${total} modules). "no grade" has a QC row with a NULL grade; "ungraded" has no QC row.</p></div>` +
+    bubble.innerHTML = `<div class="caption"><p><b>Module production by type and final grade</b> (latest graded run per module, ` +
+      `${total} modules). "ungraded" has no graded QC run yet.</p></div>` +
       tableHtml({ columns: d.columns, rows: d.rows, truncated: false }, { label: 'Production', open: true });
   } catch (err) {
     bubble.innerHTML = `<div class="notice">Failed: ${esc(String(err))}</div>`;

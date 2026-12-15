@@ -39,6 +39,7 @@ import secrets
 import sys
 import time
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -55,7 +56,11 @@ from fastapi.responses import (  # noqa: E402
 
 import nl_query_agent as base  # noqa: E402
 import plotting  # noqa: E402
+import skills  # noqa: E402
 from reports import make_report as report  # noqa: E402
+
+# chart and report styles are both process-global: one lock for every render
+report.RENDER_LOCK = plotting.STYLE_LOCK
 
 # ----------------------------------------
 # Configuration
@@ -91,43 +96,6 @@ RUN_SQL_TOOL = dict(base.RUN_SQL_TOOL)
 RUN_SQL_TOOL["description"] = RUN_SQL_TOOL["description"].replace(
     "printed directly to the user's terminal", "shown directly to the user on the web page"
 )
-PROMPT_EDITS = [
-    ("each image is automatically saved to agent_plots/ and the result shows its file "
-     "path — point the user to those paths in your answer.",
-     "each image is automatically displayed to the user on the web page next to its "
-     "row — say the plot is shown above; do not list file paths."),
-]
-WEB_ADDENDUM = """
-
-Web interface notes (these take precedence over earlier wording about terminals or files):
-- You are answering through a shared lab web page. Every query you run and its full result \
-table, including any plots, is displayed to the user directly above your reply.
-- Keep replies short and well formatted with Markdown (short lists, bold key numbers).
-- You can draw charts with the make_plot tool. Use it whenever the user asks for a plot, \
-graph, chart, histogram, distribution, trend, or comparison over time, and offer it when a \
-picture would clearly help. Its SQL should return just the needed columns, with aggregation \
-done in SQL (e.g. date_trunc('week', ...) with COUNT(*) for counts per week). For per-channel \
-array columns, expand them with unnest(...) WITH ORDINALITY to get (channel, value) rows. \
-Stored images (hexplots etc.) are not charts: fetch those with run_sql as before. \
-For strongly skewed distributions (e.g. leakage currents) set logy. Use kind 'box' to compare distributions across \
-categories, stacked=true for stacked bars. For counts over time, make x a date column (date_trunc(...)::date) so empty periods show as gaps.
-- After make_plot, the chart is already displayed; describe in a sentence or two what it \
-shows using the numbers in the tool result, flag outliers as usual, and do not speculate \
-about causes. If make_plot returns an error, fix the spec or query and try again.
-- REPORTS (make_report tool): when the user asks for a report — "daily/weekly/monthly \
-report", "report for November", "MAC report from X to Y" — call make_report ONCE with the date \
-range; do not run SQL or make_plot for it. Use exactly these ranges (start to end, inclusive): \
-daily / "today's report" = {today} to {today}; "yesterday" = {yesterday} to {yesterday}; weekly / \
-"this week" = {week_start} to {today}; "last week" = {last_week_start} to {last_week_end}; monthly / \
-"this month" = {month_start} to {today}; "last month" = {last_month_start} to {last_month_end}; another \
-named month = that whole calendar month; explicit dates as given. The PDF (slides: at a glance, production, IV curves, \
-testing results, alignment, environment, backup) is delivered to the user automatically. Then reply with 3-5 \
-short bullet highlights taken from the numbers the tool returns: modules assembled vs the \
-previous period, finished vs half-way, flagged IV scans, modules graded C/D/F and their failed \
-subgrade, alignment outside tolerance, and anything notable in the environment (humidity or \
-particle peaks). Quote numbers only; no speculation about causes; do not repeat every number.
-- Today's date is {today}."""
-
 REPORT_TOOL = {
     "name": "make_report",
     "description": (
@@ -149,6 +117,95 @@ REPORT_TOOL = {
 }
 
 
+IV_TOOL = {
+    "name": "make_iv_plot",
+    "description": (
+        "Draw ONE module's IV curves in the lab's standard per-module format and show it to "
+        "the user: one panel per test date (an 'IV Curve Set'), every curve of that date "
+        "labelled with its relative humidity and temperature, plus the IV grade and I(500V) "
+        "of the last curve. Uses a fixed read-only query on module_iv_test. Returns each "
+        "panel's numbers as JSON."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "module": {"type": "string",
+                       "description": "Module name, or its bare serial number (e.g. 823)."},
+            "dates": {"type": "array", "items": {"type": "string"},
+                      "description": "Optional test dates to show, YYYY-MM-DD."},
+            "stage": {"type": "string",
+                      "description": "Optional: only tests whose assembly stage (status_desc) "
+                                     "contains this, e.g. 'Completely Encapsulated', 'Bolted'."},
+            "comment": {"type": "string",
+                        "description": "Optional: only tests whose comment contains this, "
+                                       "e.g. 'post_MMTS'."},
+            "temperature": {"type": "string", "enum": ["room", "cold", "all"],
+                            "description": "Optional climate filter: only curves taken at "
+                                           "room temperature (> 10 C) or cold (< -30 C)."},
+            "rh_max": {"type": "number",
+                       "description": "Optional: only curves taken at or below this "
+                                      "relative humidity in percent."},
+            "max_sets": {"type": "integer",
+                         "description": "Most recent test dates to show (default 6, max 9)."},
+            "show_sql": {"type": "boolean",
+                         "description": "Only when the user asks to see the SQL: also "
+                                        "return the SELECT this tool runs."},
+        },
+        "required": ["module"],
+    },
+}
+
+SQL_IV_SETS = """
+SELECT t.mod_ivtest_no, t.module_name, t.date_test, t.time_test, t.rel_hum, t.temp_c, t.grade,
+       t.status_desc, t.comment, t.meas_v, t.meas_i,
+       (SELECT max(v) FROM unnest(t.program_v) v) AS program_v_max, mi.sen_thickness
+FROM module_iv_test t
+LEFT JOIN module_info mi ON mi.module_name = t.module_name
+WHERE t.module_name ILIKE $1 AND t.meas_v IS NOT NULL AND t.meas_i IS NOT NULL
+  AND ($2::date[] IS NULL OR t.date_test = ANY($2))
+  AND ($3::text IS NULL OR t.status_desc ILIKE $3)
+  AND ($4::text IS NULL OR t.comment ILIKE $4)
+  AND ($5::text IS NULL
+       OR ($5 = 'room' AND (CASE WHEN t.temp_c ~ '^\\s*-?[0-9.]+\\s*$' THEN t.temp_c::numeric END) > 10)
+       OR ($5 = 'cold' AND (CASE WHEN t.temp_c ~ '^\\s*-?[0-9.]+\\s*$' THEN t.temp_c::numeric END) < -30))
+  AND ($6::numeric IS NULL
+       OR (CASE WHEN t.rel_hum ~ '^\\s*-?[0-9.]+\\s*$' THEN t.rel_hum::numeric END) <= $6)
+ORDER BY t.date_test, t.time_test NULLS FIRST, t.mod_ivtest_no"""
+IV_COLUMNS = ["date", "curves", "stage", "conditions", "last_curve_grade", "grade_source",
+              "last_curve_I_500V_uA", "last_curve_max_voltage_V", "program_voltage_V"]
+
+ALIGN_TOOL = {
+    "name": "make_alignment_plot",
+    "description": (
+        "Draw the standard alignment accuracy plot and show it to the user: x/y offsets of "
+        "the sensor (protomodule) and the PCB (module) w.r.t. the baseplate with the 50 and "
+        "100 um tolerance boxes, plus the angle gauge. Uses the latest inspection of each "
+        "assembly, from fixed read-only queries. Give modules for specific parts, and/or "
+        "start and end for every assembly inspected in a period (a summary). Returns the "
+        "tolerance counts and outliers as JSON."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "modules": {"type": "array", "items": {"type": "string"},
+                        "description": "Module names, name fragments (e.g. a type prefix "
+                                       "like MLF3TD) or bare serial numbers (e.g. 848)."},
+            "start": {"type": "string", "description": "first inspection day, YYYY-MM-DD"},
+            "end": {"type": "string", "description": "last inspection day (inclusive), YYYY-MM-DD"},
+            "latest": {"type": "integer",
+                       "description": "Only the N modules with the most recent inspection "
+                                      "date and time (max 60), e.g. 10 for 'the last 10 "
+                                      "modules inspected'. Alone, or within modules / "
+                                      "start and end."},
+            "title": {"type": "string", "description": "Optional plot title."},
+            "show_sql": {"type": "boolean",
+                         "description": "Only when the user asks to see the SQL: also "
+                                        "return the SELECTs this tool runs."},
+        },
+    },
+}
+
+
 def report_dates(today: date) -> dict:
     """Concrete date ranges for the REPORTS instructions (models miscount days)."""
     week_start, _ = report.period_range("weekly", today)
@@ -156,8 +213,10 @@ def report_dates(today: date) -> dict:
     last_month_end = month_start - timedelta(days=1)
     monday = today - timedelta(days=today.weekday())
     return {"today": today.isoformat(),
+            "weekday": today.strftime("%A"),
             "yesterday": (today - timedelta(days=1)).isoformat(),
-            "week_start": week_start.isoformat(),
+            "week_start": week_start.isoformat(),      # rolling 7 days (the weekly report)
+            "monday": monday.isoformat(),              # calendar week, Monday first
             "last_week_start": (monday - timedelta(days=7)).isoformat(),
             "last_week_end": (monday - timedelta(days=1)).isoformat(),
             "month_start": month_start.isoformat(),
@@ -295,12 +354,8 @@ PROMPT_CACHE = {"day": None, "system": None}
 async def system_blocks():
     today = date.today().isoformat()
     if PROMPT_CACHE["day"] != today:
-        prompt = base.build_system_prompt(await DB.schema_text())
-        for old, new in PROMPT_EDITS:
-            if old not in prompt:
-                print(f"[warn] prompt text not found, not adapted: {old[:50]}...")
-            prompt = prompt.replace(old, new)
-        prompt += WEB_ADDENDUM.format(**report_dates(date.today()))
+        prompt = base.build_system_prompt(await DB.schema_text(), interface="web",
+                                          dates=report_dates(date.today()))
         PROMPT_CACHE.update(day=today, system=[
             {"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}}
         ])
@@ -393,13 +448,248 @@ async def handle_report(spec, emit) -> tuple[str, bool]:
             "Key numbers (JSON):\n" + json.dumps(summary, default=str, separators=(",", ":"))), True
 
 
+ALIGN_COLUMNS = ["part", "name", "x_offset_mu", "y_offset_mu", "ang_offset_deg", "grade",
+                 "date_inspect"]
+
+
+async def handle_iv_plot(spec, emit) -> tuple[str, bool]:
+    """Run one make_iv_plot call. Returns (text for the model, whether it ran)."""
+    one = skills.clean_modules(spec.get("module"))
+    if len(one) > 1:
+        return "make_iv_plot error: one module per call.", False
+    pattern = report.name_patterns(one)
+    if not pattern:
+        return "make_iv_plot error: give the module name or serial number.", False
+    try:
+        days = [date.fromisoformat(str(d).strip()) for d in (spec.get("dates") or [])] or None
+    except ValueError as err:
+        return f"make_iv_plot error: {err}. Give dates as YYYY-MM-DD.", False
+
+    def like(key):
+        term = re.sub(r"[^A-Za-z0-9 _-]", "", str(spec.get(key) or "")).strip()
+        return f"%{term}%" if term else None
+    try:
+        climate = str(spec.get("temperature") or "all").strip().lower()
+        if climate not in ("room", "cold", "all"):
+            return "make_iv_plot error: temperature must be room, cold or all.", False
+        try:
+            rh_max = float(spec["rh_max"]) if spec.get("rh_max") is not None else None
+        except (TypeError, ValueError):
+            return "make_iv_plot error: rh_max must be a number (percent).", False
+        tests = await fetch_all(SQL_IV_SETS, pattern[0], days, like("stage"), like("comment"),
+                                None if climate == "all" else climate, rh_max)
+    except (asyncpg.PostgresError, OSError, asyncio.TimeoutError) as err:
+        await emit({"type": "db_error", "error": str(err)})
+        return f"Database error: {err}", False
+    names = sorted({t["module_name"] for t in tests})
+    if not names:
+        near = await skills.similar_names(
+            skills.Ctx(fetch=fetch_all, emit=emit, chart_dir=CHART_DIR), "module_iv_test",
+            pattern)
+        near = [n for n in near if not pattern[0].strip("%").upper() in n.upper()]
+        return ("No IV tests with measured points match that module and selection, so "
+                "there is nothing to plot."
+                + (" Names with the same serial number that do have IV tests: "
+                   + ", ".join(near) + ". If one is clearly what the user meant (a typo), "
+                   "call again with it and say which name you used; otherwise ask."
+                   if near else "")), True
+    if len(names) > 1:
+        return ("make_iv_plot error: that matches several modules: " + ", ".join(names[:12]) +
+                ". Call again with one full module name (ask the user which, if unclear)."), False
+    all_days = list(dict.fromkeys(t["date_test"] for t in tests))
+    try:
+        keep = max(1, min(int(spec.get("max_sets") or 6), plotting.IV_MAX_SETS))
+    except (TypeError, ValueError):
+        keep = 6
+    shown_days = set(all_days[-keep:])
+    tests = [t for t in tests if t["date_test"] in shown_days]
+    try:
+        path, sets = await asyncio.to_thread(plotting.render_iv_sets, names[0], tests, CHART_DIR)
+    except ValueError as err:
+        return f"make_iv_plot error: {err}", False
+    program = {}
+    for t in tests:
+        if t["program_v_max"] is not None:
+            program[t["date_test"].isoformat()] = float(t["program_v_max"])   # last curve wins
+    for s in sets:
+        s["program_voltage_V"] = program.get(s["date"])
+        vmax, prog = s.get("last_curve_max_voltage_V"), s["program_voltage_V"]
+        if vmax is not None and prog and float(vmax) < 0.95 * prog:
+            final = s.get("last_curve_final_current_uA")
+            kind = ("compliance stop" if final is not None
+                    and float(final) * 1e-6 >= report.COMPLIANCE_A else "incomplete scan")
+            s["flag"] = (f"{kind}: reached {float(vmax):.0f} of {prog:.0f} V — likely dead or "
+                         "damaged, to be confirmed by the operator")
+    rows = [{**s, "conditions": "; ".join(s["conditions"])} for s in sets]
+    await emit({
+        "type": "chart", "url": "charts/" + os.path.basename(path),
+        "title": f"{names[0]} IV curve sets",
+        "caption": "Per-module IV curve sets, one panel per test date. Where no grade is "
+                   "stored, the grade shown follows the official IV grading scheme.",
+        "sql": SQL_IV_SETS.strip(), "columns": IV_COLUMNS, "n_rows": len(rows),
+        "truncated": False, "max_rows": base.MAX_ROWS,
+        "rows": [["NULL" if r[c] is None else str(r[c]) for c in IV_COLUMNS] for r in rows],
+    })
+    omitted = [d.isoformat() for d in all_days if d not in shown_days]
+    result = {"module": names[0], "sets_shown": sets}
+    if omitted:
+        result["earlier_test_dates_not_shown"] = omitted[-40:]
+    shown = {"room": "room-temperature curves only (> 10 C)",
+             "cold": "cold curves only (< -30 C)"}.get(climate, "curves at every temperature")
+    if rh_max is not None:
+        shown += f", RH <= {rh_max:g} %"
+    return ("IV curve sets drawn and displayed to the user "
+            f"({len(sets)} of {len(all_days)} test dates).\n"
+            f"Climate: {shown}."
+            + ("" if climate != "all" or rh_max is not None else
+               " (temperature=room or cold, or rh_max, would narrow it.)") + "\n"
+            "Numbers (JSON):\n" + json.dumps(result, default=str, separators=(",", ":"))), True
+
+
+def _align_cell(v) -> str:
+    if v is None:
+        return "NULL"
+    return f"{float(v):.4g}" if isinstance(v, (float, Decimal)) else str(v)
+
+
+async def handle_alignment(spec, emit) -> tuple[str, bool]:
+    """Run one make_alignment_plot call. Returns (text for the model, whether it ran)."""
+    names = skills.clean_modules(spec.get("modules"))
+    patterns = report.name_patterns(names)
+    start = end = None
+    try:
+        if spec.get("start") or spec.get("end"):
+            start = date.fromisoformat(str(spec.get("start", "")).strip())
+            end = date.fromisoformat(str(spec.get("end", "")).strip())
+            report.check_range(start, end)
+    except ValueError as err:
+        return (f"make_alignment_plot error: {err}. Give both start and end as YYYY-MM-DD, "
+                "start <= end."), False
+    try:
+        latest = int(spec["latest"]) if spec.get("latest") not in (None, "") else None
+    except (TypeError, ValueError):
+        return "make_alignment_plot error: latest must be a whole number.", False
+    if latest is not None and latest < 1:
+        return "make_alignment_plot error: latest must be at least 1.", False
+    if not patterns and start is None and latest is None:
+        return ("make_alignment_plot error: give modules, or start and end, or latest "
+                "(the N most recently inspected)."), False
+    try:
+        protos, mods = await report.fetch_alignment(DB._conn_kwargs, patterns, start, end,
+                                                    latest)
+    except (asyncpg.PostgresError, OSError, asyncio.TimeoutError) as err:
+        await emit({"type": "db_error", "error": str(err)})
+        return f"Database error: {err}", False
+    if not protos and not mods:
+        return ("No protomodule or module inspection records match that selection, so "
+                "there is nothing to plot."), True
+    period = f"inspected {start} to {end}" if start else ""
+    if latest is not None:
+        days = sorted(r["date_inspect"] for r in mods if r["date_inspect"])
+        period = (f"the {len({r['name'] for r in mods})} most recently inspected modules"
+                  + (f" (inspected {days[0]} to {days[-1]})" if days else "")
+                  + (f", within {start} to {end}" if start else ""))
+    picked = ", ".join(str(n) for n in names[:4]) + (" …" if len(names) > 4 else "")
+    found = sorted({r["name"] for r in mods} or {r["name"] for r in protos})
+    title = str(spec.get("title") or "").strip()[:60] or (
+        f"Alignment: {found[0]}" if len(found) == 1 else "Alignment: Assembly Accuracy")
+    subtitle = " · ".join(x for x in ("Latest inspection of each assembly",
+                                      picked if len(names) > 1 else "", period) if x)
+    png = await asyncio.to_thread(report.render_accuracy_png, protos, mods, title, subtitle)
+    os.makedirs(CHART_DIR, exist_ok=True)
+    fname = f"chart_{time.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}.png"
+    with open(os.path.join(CHART_DIR, fname), "wb") as fh:
+        fh.write(png)
+    rows = [{**dict(r), "part": part} for part, rs in (("sensor (protomodule)", protos),
+                                                        ("PCB (module)", mods)) for r in rs]
+    rows.sort(key=lambda r: (r["name"][-4:], r["part"]))
+    shown = rows[: base.MAX_ROWS]
+    await emit({
+        "type": "chart", "url": "charts/" + fname, "title": title,
+        "caption": "Standard alignment accuracy plot, from the latest inspection of each assembly",
+        "sql": report.SQL_PROTO_ALIGNMENT.strip() + ";\n\n" + report.SQL_MODULE_ALIGNMENT.strip(),
+        "columns": ALIGN_COLUMNS, "n_rows": len(rows), "truncated": False,
+        "max_rows": base.MAX_ROWS,
+        "rows": [[_align_cell(r[c]) for c in ALIGN_COLUMNS] for r in shown],
+    })
+    summary = {"sensor_wrt_baseplate": report.inspection_stats(protos),
+               "pcb_wrt_baseplate": report.inspection_stats(mods),
+               "tolerances": {"offset_good_um": report.OFFSET_GOOD,
+                              "offset_limit_um": report.OFFSET_LIMIT,
+                              "angle_good_deg": report.ANGLE_GOOD,
+                              "angle_limit_deg": report.ANGLE_LIMIT}}
+    for part, rs in (("sensor_wrt_baseplate", protos), ("pcb_wrt_baseplate", mods)):
+        summary[part]["outside_0.04deg"] = [
+            r["name"] for r in rs if r["ang_offset_deg"] is not None
+            and abs(float(r["ang_offset_deg"])) > report.ANGLE_LIMIT]
+        for key in ("outside_100um", "outside_0.04deg", "grade_c"):
+            summary[part][key] = summary[part][key][:25]
+        diag = report.alignment_diagnosis(rs)
+        diag["suspect_measurements"] = diag["suspect_measurements"][:25]
+        summary[part].update(diag)
+    summary["diagnosis_note"] = (
+        "suspect_measurements = values at least 10x the good tolerance "
+        f"(>= {report.OFFSET_SUSPECT} um or >= {report.ANGLE_SUSPECT} deg) or NaN: report "
+        "them as 'suspect measurement — check the inspection record', separately from "
+        "ordinary out-of-tolerance assemblies. shifts / positions = mean offsets that are "
+        "large against the tolerance (provisional thresholds). Data statements only; no "
+        "causes.")
+    if len(rows) <= 12:
+        summary["values"] = [{c: _align_cell(r[c]) for c in ALIGN_COLUMNS} for r in rows]
+    return ("Accuracy plot drawn and displayed to the user "
+            f"({len(protos)} protomodule and {len(mods)} module inspections).\n"
+            "Numbers (JSON):\n" + json.dumps(summary, default=str, separators=(",", ":"))), True
+
+
 async def handle_tool(name, tool_input, emit) -> tuple[str, bool]:
-    """Run one tool call. Returns (text for the model, whether it ran)."""
+    """Run one tool call. Returns (text for the model, whether it ran).
+    Never raises: malformed input comes back to the model as a message it can
+    act on instead of ending the user's question with a server error."""
+    if not isinstance(tool_input, dict):
+        return f"{name} error: the input must be an object.", False
+    # trace for logs and smoke tests; the page ignores event types it does not know
+    await emit({"type": "tool", "name": name,
+                "input": {k: v for k, v in tool_input.items() if k != "sql"}})
+    shown_sql = []
+
+    async def emit_and_note(event):          # the fixed SELECTs behind a view or plot
+        sql = event.get("sql") if event.get("type") in ("sql", "chart") else None
+        if sql and sql not in shown_sql:
+            shown_sql.append(sql)
+        await emit(event)
+
+    try:
+        text, ran = await _dispatch_tool(name, tool_input, emit_and_note)
+    except skills.SkillError as err:
+        return f"{name} error: {err}", False
+    except (asyncpg.PostgresError, OSError, asyncio.TimeoutError) as err:
+        await emit({"type": "db_error", "error": str(err)})
+        return f"Database error: {err}", False
+    except Exception as err:       # noqa: BLE001 — wrong-typed or out-of-range input
+        print(f"[tool] {name} failed on input: {type(err).__name__}: {err}", flush=True)
+        return (f"{name} error: could not use that input ({type(err).__name__}). Check "
+                "the parameter types and ranges in the tool description and try again."), False
+    if ran and tool_input.get("show_sql") is True and name != "run_sql" and shown_sql:
+        text += ("\nSQL behind this result (fixed read-only SELECT; the user asked to see "
+                 "it — show it in a code block):\n" + "\n\n".join(shown_sql)[:6000])
+    return text, ran
+
+
+async def _dispatch_tool(name, tool_input, emit) -> tuple[str, bool]:
+    if name == "lab_view":
+        return await skills.run(tool_input, skills.Ctx(
+            fetch=fetch_all, emit=emit, chart_dir=CHART_DIR, webify=webify))
+    if name == "make_alignment_plot":
+        return await handle_alignment(tool_input, emit)
+    if name == "make_iv_plot":
+        return await handle_iv_plot(tool_input, emit)
     if name == "make_plot":
         return await handle_plot(tool_input, emit)
     if name == "make_report":
         return await handle_report(tool_input, emit)
     sql = tool_input.get("sql", "")
+    if not isinstance(sql, str):
+        return "Query rejected by read-only validator: sql must be text.", False
     try:
         cleaned = base.validate_sql(sql)
     except ValueError as err:
@@ -421,6 +711,62 @@ async def handle_tool(name, tool_input, emit) -> tuple[str, bool]:
     return text.replace("in their terminal", "on the web page"), True
 
 
+LAB_VIEW_TOOL = skills.tool()
+TOOLS = [LAB_VIEW_TOOL, IV_TOOL, ALIGN_TOOL, REPORT_TOOL, plotting.PLOT_TOOL, RUN_SQL_TOOL]
+
+
+# ----------------------------------------
+# Local testing backend: MACDB_WEB_BACKEND=claude-login answers through the
+# developer's own Claude login (Claude Agent SDK) instead of an API key —
+# same prompt, same tools, same page. For a laptop, not for the deployment.
+# ----------------------------------------
+BACKEND = os.getenv("MACDB_WEB_BACKEND", "api").strip().lower()
+LOCAL = None
+
+
+async def _prompt_text() -> str:
+    return (await system_blocks())[0]["text"]
+
+
+if BACKEND == "claude-login":
+    import local_backend  # noqa: E402
+    _ok, _why = local_backend.LocalBackend.available()
+    if _ok:
+        LOCAL = local_backend.LocalBackend(TOOLS, handle_tool, _prompt_text, base.MODEL,
+                                           base.MAX_TOOL_TURNS)
+    else:
+        print(f"[warn] claude-login backend unavailable: {_why}")
+
+
+async def run_question_local(key: str, user: str, ip: str, question: str, emit):
+    tokens, n_queries, status = 0, 0, "error"
+    try:
+        result = await LOCAL.ask(key, question, emit)
+        tokens, n_queries = int(result.get("tokens") or 0), int(result.get("tool_runs") or 0)
+        status = result.get("status") or "error"
+        add_usage(user, tokens)
+        if status == "too_many_queries":
+            await emit({"type": "notice",
+                        "text": "Stopped: too many query attempts for one question."})
+        elif status != "ok":
+            await emit({"type": "error",
+                        "text": f"Local Claude session error: {result.get('error') or status}"})
+    except asyncio.CancelledError:
+        status = "cancelled"
+        raise
+    except Exception as err:  # never leave the browser hanging
+        print(f"[error] {type(err).__name__}: {err}")
+        await emit({"type": "error", "text": f"Unexpected server error: {type(err).__name__}"})
+    finally:
+        log_question(user, ip, question, tokens, n_queries, status)
+        try:
+            await emit({"type": "usage", "tokens": tokens,
+                        "user_today": USAGE_TODAY["users"].get(user.lower(), 0),
+                        "user_cap": USER_DAILY_TOKENS})
+        except Exception:
+            pass
+
+
 async def run_question(sess: Session, user: str, ip: str, question: str, emit):
     messages = sess.messages
     start = len(messages)
@@ -431,11 +777,14 @@ async def run_question(sess: Session, user: str, ip: str, question: str, emit):
         for _ in range(base.MAX_TOOL_TURNS):
             async with CLIENT.messages.stream(
                 model=base.MODEL, max_tokens=base.MAX_OUTPUT_TOKENS, system=system,
-                tools=[RUN_SQL_TOOL, plotting.PLOT_TOOL, REPORT_TOOL], messages=messages,
+                tools=TOOLS, messages=messages,
             ) as stream:
+                guard = base.ReplyGuard()
                 async for event in stream:
                     if event.type == "text":
-                        await emit({"type": "delta", "text": event.text})
+                        piece = guard.feed(event.text)
+                        if piece:
+                            await emit({"type": "delta", "text": piece})
                 final = await stream.get_final_message()
             step = base.count_usage_tokens(final.usage)
             tokens += step
@@ -528,6 +877,8 @@ async def compact_all_sessions():
     dropped = compacted = 0
     for sid in [s for s, v in SESSIONS.items() if now - v.last_seen > SESSION_IDLE_S]:
         SESSIONS.pop(sid, None)
+        if LOCAL is not None:
+            await LOCAL.reset(sid)
         dropped += 1
     for sess in list(SESSIONS.values()):
         if sess.lock.locked():  # mid-question: run_question compacts when done
@@ -558,6 +909,12 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 @app.on_event("startup")
 async def start_session_sweeper():
     asyncio.create_task(session_sweeper())
+
+
+@app.on_event("shutdown")
+async def stop_local_backend():
+    if LOCAL is not None:
+        await LOCAL.close()
 
 
 def login_page(error: str = "") -> HTMLResponse:
@@ -611,7 +968,8 @@ async def me(request: Request):
     _roll_day()
     return {"name": who["n"], "auth": AUTH, "model": base.MODEL,
             "db": base.CONFIG.get("dbname", ""),
-            "ready": CLIENT is not None,
+            "ready": CLIENT is not None or LOCAL is not None,
+            "backend": "claude-login" if LOCAL is not None else "api",
             "user_today": USAGE_TODAY["users"].get(user_name(who, request).lower(), 0),
             "user_cap": USER_DAILY_TOKENS}
 
@@ -622,6 +980,8 @@ async def reset(request: Request):
     if not who:
         return JSONResponse({"error": "signed out"}, status_code=401)
     SESSIONS.pop(who["s"], None)
+    if LOCAL is not None:
+        await LOCAL.reset(who["s"])
     return {"ok": True}
 
 
@@ -636,7 +996,7 @@ async def ask(request: Request):
     question = str(body.get("question", "")).strip()[:MAX_QUESTION_CHARS]
     if not question:
         return JSONResponse({"error": "Empty question."}, status_code=400)
-    if CLIENT is None:
+    if CLIENT is None and LOCAL is None:
         return JSONResponse({"error": "The server has no ANTHROPIC_API_KEY configured."},
                             status_code=503)
     user = user_name(who, request)
@@ -648,6 +1008,8 @@ async def ask(request: Request):
     now = time.time()
     for sid in [s for s, v in SESSIONS.items() if now - v.last_seen > SESSION_IDLE_S]:
         SESSIONS.pop(sid, None)
+        if LOCAL is not None:
+            await LOCAL.reset(sid)
     sess = SESSIONS.setdefault(who["s"], Session())
     sess.last_seen = now
     if sess.lock.locked():
@@ -662,7 +1024,10 @@ async def ask(request: Request):
     async def worker():
         try:
             async with sess.lock:
-                await run_question(sess, user, client_ip(request), question, emit)
+                if LOCAL is not None:
+                    await run_question_local(who["s"], user, client_ip(request), question, emit)
+                else:
+                    await run_question(sess, user, client_ip(request), question, emit)
         finally:
             await queue.put(None)
 
@@ -687,11 +1052,11 @@ async def ask(request: Request):
 # ----------------------------------------
 # Quick links (fixed read-only SQL from upstream web_ui.py, no model tokens)
 # ----------------------------------------
-async def fetch_all(sql: str):
+async def fetch_all(sql: str, *args):
     conn = await asyncpg.connect(**DB._conn_kwargs)
     try:
         async with conn.transaction(readonly=True):
-            return await conn.fetch(sql)
+            return await conn.fetch(sql, *args)
     finally:
         await conn.close()
 
@@ -701,23 +1066,32 @@ async def env_plot(request: Request, source: str = "lab", hours: int = 6):
     if not read_cookie(request):
         return JSONResponse({"error": "signed out"}, status_code=401)
     hours = min(max(int(hours), 1), 48)
+    part_rows = None
     if source == "lab":
-        rows = await fetch_all(f"""
+        rows = await fetch_all("""
             SELECT date_trunc('minute', log_timestamp) AS t, log_location AS loc,
                    avg(temp_c) AS temp, avg(rel_hum) AS rh
             FROM temp_humidity
-            WHERE log_timestamp > now() - interval '{hours} hours'
-            GROUP BY 1, 2 ORDER BY 1""")
+            WHERE log_timestamp > now() - make_interval(hours => $1)
+            GROUP BY 1, 2 ORDER BY 1""", hours)
+        part_rows = await fetch_all("""
+            SELECT log_timestamp AS t, log_location AS loc,
+                   prtcls_per_cubic_m_500nm AS p500,
+                   prtcls_per_cubic_m_1um AS p1000,
+                   prtcls_per_cubic_m_5um AS p5000
+            FROM particulate_counts
+            WHERE log_timestamp > now() - make_interval(hours => $1)
+            ORDER BY 1""", hours)
     else:
         source = "mmts"
-        rows = await fetch_all(f"""
+        rows = await fetch_all("""
             SELECT date_trunc('minute', log_timestamp) AS t, device_name AS dev,
                    metric, avg(value) AS v
             FROM mmts_sensors_logging
-            WHERE metric IN ('temperature_C', 'dewpoint_C')
-              AND log_timestamp > now() - interval '{hours} hours'
-            GROUP BY 1, 2, 3 ORDER BY 1""")
-    png = await asyncio.to_thread(plotting.render_env, source, rows, hours)
+            WHERE metric IN ('temperature_C', 'dewpoint_C', 'system_C')
+              AND log_timestamp > now() - make_interval(hours => $1)
+            GROUP BY 1, 2, 3 ORDER BY 1""", hours)
+    png = await asyncio.to_thread(plotting.render_env, source, rows, hours, part_rows)
     return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
@@ -727,8 +1101,10 @@ async def production(request: Request):
         return JSONResponse({"error": "signed out"}, status_code=401)
     rows = await fetch_all("""
         WITH latest AS (
+          -- any grade overrules no grade: the latest GRADED run per module
           SELECT DISTINCT ON (q.module_no) q.module_no, q.final_grade
           FROM module_qc_summary q
+          WHERE q.final_grade IS NOT NULL
           ORDER BY q.module_no, q.grade_timestamp DESC NULLS LAST, q.mod_qc_no DESC
         )
         SELECT left(m.module_name, 9) AS type,
@@ -737,11 +1113,10 @@ async def production(request: Request):
           count(*) FILTER (WHERE l.final_grade = 'B') AS "B",
           count(*) FILTER (WHERE l.final_grade = 'C') AS "C",
           count(*) FILTER (WHERE l.final_grade = 'F') AS "F",
-          count(*) FILTER (WHERE l.module_no IS NOT NULL AND l.final_grade IS NULL) AS "no grade",
           count(*) FILTER (WHERE l.module_no IS NULL) AS ungraded
         FROM module_info m LEFT JOIN latest l USING (module_no)
         GROUP BY 1 ORDER BY total DESC""")
-    columns = ["type", "total", "A", "B", "C", "F", "no grade", "ungraded"] if rows else []
+    columns = ["type", "total", "A", "B", "C", "F", "ungraded"] if rows else []
     return {"columns": columns, "rows": [[str(r[c]) for c in columns] for r in rows]}
 
 
@@ -817,7 +1192,9 @@ if __name__ == "__main__":
     load_usage_log()
     plotting.cleanup(CHART_DIR)
     cleanup_reports()
-    if CLIENT is None:
+    if LOCAL is not None:
+        print("[local] answering through the local Claude login (MACDB_WEB_BACKEND=claude-login)")
+    elif CLIENT is None:
         print("[warn] ANTHROPIC_API_KEY not set: the site will load but cannot answer.")
     print(f"MAC database Q&A on http://{HOST}:{PORT}/ (model {base.MODEL})")
     uvicorn.run(app, host=HOST, port=PORT, proxy_headers=True,
