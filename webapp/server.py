@@ -430,7 +430,7 @@ async def run_question(sess: Session, user: str, ip: str, question: str, emit):
         messages.append({"role": "user", "content": question})
         for _ in range(base.MAX_TOOL_TURNS):
             async with CLIENT.messages.stream(
-                model=base.MODEL, max_tokens=1500, system=system,
+                model=base.MODEL, max_tokens=base.MAX_OUTPUT_TOKENS, system=system,
                 tools=[RUN_SQL_TOOL, plotting.PLOT_TOOL, REPORT_TOOL], messages=messages,
             ) as stream:
                 async for event in stream:
@@ -444,6 +444,28 @@ async def run_question(sess: Session, user: str, ip: str, question: str, emit):
             text = "".join(b.text for b in final.content if b.type == "text")
             # replaces the streamed text with the checked, final version
             await emit({"type": "text_done", "text": base.scrub_reply(text)})
+            if final.stop_reason == "max_tokens":
+                # The output budget ran out. Mid tool call the tool_use input
+                # is truncated garbage: strip it, nudge the model, retry —
+                # otherwise this turn would silently end with no answer and a
+                # dangling tool_use in the history.
+                if base.handle_truncation(messages):
+                    if tokens < base.QUERY_TOKEN_CAP and not cap_message(user):
+                        await emit({"type": "notice",
+                                    "text": "The reply ran over the output limit "
+                                            "mid tool call — retrying with a "
+                                            "tighter approach."})
+                        continue
+                    status = "capped"
+                    await emit({"type": "notice",
+                                "text": "Stopped: the reply was cut off by the "
+                                        "output limit and the usage cap is "
+                                        "reached. Try a narrower question."})
+                    return
+                await emit({"type": "notice",
+                            "text": "The answer was cut off by the output limit. "
+                                    "Ask a narrower question for the rest."})
+                return
             if final.stop_reason != "tool_use":
                 return
             results = []
